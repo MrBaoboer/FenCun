@@ -3,7 +3,7 @@
 // Additional terms under AGPL-3.0 §7 — see LICENSE.
 
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "@/components/AppProvider";
 import { useStore } from "@/lib/store";
 import {
@@ -24,7 +24,7 @@ import type { Perfume } from "@/lib/types";
 type MergedItem = { source: "main"; p: Perfume } | { source: "ext"; e: ExtIndexEntry };
 
 export function SearchAdd() {
-  const { catalog } = useApp();
+  const { catalog, catalogById } = useApp();
   const addPerfume = useStore((s) => s.addPerfume);
   const addExtPerfume = useStore((s) => s.addExtPerfume);
   const userPerfumes = useStore((s) => s.userPerfumes);
@@ -32,52 +32,24 @@ export function SearchAdd() {
   const inLib = useMemo(() => new Set(userPerfumes.map((u) => u.perfumeId)), [userPerfumes]);
 
   const [q, setQ] = useState("");
-  const [items, setItems] = useState<MergedItem[]>([]);
+  const deferredQ = useDeferredValue(q);
+  const [extMatch, setExtMatch] = useState<{ query: string; cands: RankCandidate<MergedItem>[] } | null>(null);
   const [extBusyId, setExtBusyId] = useState<number | null>(null);
   const [extError, setExtError] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [focused, setFocused] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
-  const qRef = useRef("");
 
-  // 索引不在渲染阶段建。useMemo 是同步的，catalog 一到位就会在同一帧里跑完 1500 条的
-  // addAll（实测 116–185ms，中端手机按 3 倍约 350–550ms），正好压在香柜列表首次绘制那一帧上；
-  // 而进香柜页的人多半只是想看看柜里有什么，未必要搜。作者已经为 3.6 万条的扩展索引写好了
-  // focus 预热（见下方 onFocus 的 loadExtSearch），这条 1500 条的同步路径恰恰漏在默认路径上。
-  // buildSearch 内部有单例缓存（perfumes.ts:searchCache），重复调用零成本。
-  // 放 ref 不放 state：建索引不产出任何要渲染的东西，只是把一件慢活挪出首绘那一帧。
-  const msRef = useRef<ReturnType<typeof buildSearch> | null>(null);
-  const warmSearch = () => {
-    if (!msRef.current && catalog) msRef.current = buildSearch(catalog);
-    return msRef.current;
-  };
-  const byId = useMemo(() => new Map((catalog ?? []).map((p) => [p.id, p])), [catalog]);
+  const query = deferredQ.trim();
 
-  useEffect(() => {
-    qRef.current = q;
-    // ⚠️ **不要**在这里无条件 setManualOpen(false)。
-    //
-    // 这个 effect 的依赖是 [q, catalog, byId]，于是「手动记一瓶」正开着时，用户在上方
-    // 搜索框多打一个字，整张已经填好的表就被卸载：name/brand/勾好的香调/扩散档全没。
-    // 目录晚到时更隐蔽——catalog 由 null 变成数组也会跑一次，而「目录还没到位就点开
-    // 手动记一瓶」恰恰是首次到访最常见的顺序（见下方 warmSearch 的注释）。
-    // 用户在这张表里输入的是全站唯一无法从别处回填的数据：13 个香调 chip 没有任何来源，
-    // 而 canSave 要求至少勾一个。
-    //
-    // 同一个组件的另一处（外部点击 onClick，:100）已经为此专门写了 `if (manualOpen) return`，
-    // 只是这一条路漏了。表单只由它自己的「取消 / 入柜」关闭。
-    setExtError(false);
-    // 兜住"目录到位之前就点了搜索框"这条顺序（首次到访最常见）：那一下 catalog 还是 null，
-    // 预热落空，这里补建一次。buildSearch 内部有单例缓存，重复调用零成本。
-    const ms = warmSearch();
-    if (!ms || !q.trim()) {
-      setItems([]);
-      return;
-    }
-    const query = q.trim();
-    const mainHits = ms.search(query).slice(0, 12);
-    const mainCands: RankCandidate<MergedItem>[] = mainHits
-      .map((h) => byId.get(h.id as number))
+  // 主目录候选随 deferredQ 计算：输入框敲字与中文 IME 选词永不掉帧，直接复用 AppProvider 的 catalogById。
+  const mainCands = useMemo<RankCandidate<MergedItem>[]>(() => {
+    if (!query || !catalog) return [];
+    const ms = buildSearch(catalog);
+    return ms
+      .search(query)
+      .slice(0, 12)
+      .map((h) => catalogById.get(h.id as number))
       .filter(Boolean)
       .map((p) => ({
         item: { source: "main" as const, p: p! },
@@ -85,25 +57,44 @@ export function SearchAdd() {
         fullHay: `${p!.nameZh ?? ""} ${(p!.aliases ?? []).join(" ")} ${p!.name} ${p!.brandZh} ${p!.brand}`,
         people: p!.people,
       }));
-    // 先用主目录候选即时出结果（扩展索引首次加载有延迟），扩展候选到位后合并重排
-    setItems(rankSearchHits(query, mainCands));
-    loadExtSearch().then((ext) => {
-      if (!ext || qRef.current !== query) return; // 过期查询丢弃
-      const mainIds = new Set(mainCands.map((c) => (c.item as { p: Perfume }).p.id));
-      const extCands: RankCandidate<MergedItem>[] = (
-        ext.search(query).slice(0, 50) as unknown as ExtIndexEntry[]
-      )
-        .filter((e) => !mainIds.has(e.i))
-        .map((e) => ({
+  }, [query, catalog, catalogById]);
+
+  // 扩展集（3.6 万款）120ms 防抖 + startTransition 回填：避免连续击键时在每个字上全量扫描 3.6 万条索引。
+  useEffect(() => {
+    if (!query) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      loadExtSearch().then((ext) => {
+        if (!ext || cancelled) return;
+        const extCands: RankCandidate<MergedItem>[] = (
+          ext.search(query).slice(0, 50) as unknown as ExtIndexEntry[]
+        ).map((e) => ({
           item: { source: "ext" as const, e },
           nameHay: e.n,
           fullHay: `${e.n} ${e.b} ${e.z ?? ""}`,
           people: e.p,
         }));
-      setItems(rankSearchHits(query, [...mainCands, ...extCands]));
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, catalog, byId]);
+        startTransition(() => {
+          setExtMatch({ query, cands: extCands });
+        });
+      });
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query]);
+
+  // 两层候选实时合并成一张榜单（扩展集尚未返回时先用主目录候选即时响应）
+  const items = useMemo<MergedItem[]>(() => {
+    if (!query) return [];
+    const mainIds = new Set(mainCands.map((c) => (c.item as { source: "main"; p: Perfume }).p.id));
+    const extCands =
+      extMatch && extMatch.query === query
+        ? extMatch.cands.filter((c) => !mainIds.has((c.item as { source: "ext"; e: ExtIndexEntry }).e.i))
+        : [];
+    return rankSearchHits(query, [...mainCands, ...extCands]);
+  }, [query, mainCands, extMatch]);
 
   useEffect(() => {
     function onClick(e: MouseEvent) {
@@ -145,16 +136,21 @@ export function SearchAdd() {
             （eslint 的 jsx-a11y 会直接报），半套 ARIA 比没有更糟。 */}
         <input
           value={q}
-          onChange={(e) => setQ(e.target.value)}
+          onChange={(e) => {
+            setQ(e.target.value);
+            if (extError) setExtError(false);
+          }}
           onFocus={() => {
             setFocused(true);
-            // 主目录索引与扩展索引同一时机预热：手指还在移向键盘的那几百毫秒里建好
-            warmSearch();
-            // 扩展索引（gzip 748KB + 主线程建索引，桌面实测 330–580ms）此前是在**敲下第一个字符**
-            // 时才开始下载与建索引的，正好压在用户打字最密集的那两秒里。
-            // 「搜名字秒添加」是产品红线，这里把它提前到手指还在移向键盘的那几百毫秒。
-            // fire-and-forget：loadExtSearch 内部有单例缓存，重复调用不会重复下载；
-            // 失败也不处理——真正的取舍与降级仍由下面那条 q-effect 负责。
+            // 聚焦当帧不阻塞键盘弹起：空闲时机预热主目录索引，同时后台启动扩展索引懒加载
+            if (catalog) {
+              const warm = () => buildSearch(catalog);
+              if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+                window.requestIdleCallback(warm, { timeout: 300 });
+              } else {
+                setTimeout(warm, 0);
+              }
+            }
             void loadExtSearch();
           }}
           onKeyDown={(e) => {

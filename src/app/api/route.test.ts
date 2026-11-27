@@ -483,4 +483,143 @@ test("数字白名单：数给过、单位换了，同样是伪精确", async ()
   assert.deepEqual(findUnitMismatch("建议喷 2 下，喷在颈侧、手腕。", pairs), []);
   assert.deepEqual(findUnitMismatch("今天这么热，建议只喷 1 下（颈侧）。", pairs), []);
   assert.deepEqual(findUnitMismatch("今天北京晴、6℃，湿度 40。", pairs), [], "温度与湿度读数不带量词，不在管辖内");
+
+  // 英文单位大小写与缩写（h / hr / mL / CM）同样是伪精确，但英文香名（212 Heroes）不得误伤
+  assert.ok(findUnitMismatch("留香 6h 左右。", pairs).length > 0, "6h 必须拦住");
+  assert.ok(findUnitMismatch("约 6mL 足够。", pairs).length > 0, "6mL 必须拦住");
+  assert.ok(findUnitMismatch("扩散 40CM。", pairs).length > 0, "40CM 必须拦住");
+  assert.deepEqual(findUnitMismatch("212 Heroes 今天喷 2 下就够。", pairs), [], "英文香名 212 Heroes 不得误伤");
+});
+
+test("数字白名单：连续中文数字不得误折算放行，温度正负号不得丢失或捏造", async () => {
+  const { cnIntToNumber, findPseudoPreciseCN, findTempSignMismatch } = await import("@/lib/numguard");
+  // 连续两位数字无进制单位 → 模糊范围词，不得覆写 digit 折成末位整数
+  assert.equal(cnIntToNumber("五六"), null);
+  assert.equal(cnIntToNumber("两三"), null);
+  assert.equal(cnIntToNumber("五两"), null);
+  assert.equal(cnIntToNumber("十百"), null);
+  assert.equal(cnIntToNumber("一百零五"), 105);
+  assert.ok(findPseudoPreciseCN("喷五两下更稳", "喷 2 下").length > 0, "「五两下」不得折算成 2 下放行");
+  assert.deepEqual(findPseudoPreciseCN("今天零下 5℃，喷两下。", "喷 2 下"), [], "「零下 5℃」不得被误判成 0 下");
+
+  // 温度正负号：-5℃ 错写成 5℃ 必拦；合法中文「零下 5℃」与「-5℃」放行；5℃ 错写成 -5℃ 必拦
+  assert.ok(findTempSignMismatch("今天北京 5℃，偏冷。", -5).length > 0, "丢掉负号必须拦截");
+  assert.deepEqual(findTempSignMismatch("今天北京零下 5℃，偏冷。", -5), []);
+  assert.deepEqual(findTempSignMismatch("今天北京 -5℃，偏冷。", -5), []);
+  assert.ok(findTempSignMismatch("今天北京 -5℃。", 5).length > 0, "凭空加负号必须拦截");
+});
+
+test("和风天气：Ed25519 JWT 签发验签与 v1 湿度换算（0..1 → 0..100）", async () => {
+  const { generateKeyPairSync, verify } = await import("node:crypto");
+  const {
+    signQWeatherJwt,
+    resolveApiVersion,
+    weatherRequestSpec,
+    parseWeatherResponse,
+    normalizePem,
+  } = await import("@/lib/qweather");
+
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const escaped = pem.replace(/\n/g, "\\n");
+  assert.equal(normalizePem(escaped), pem.trim());
+
+  const { token, expSec } = signQWeatherJwt({
+    projectId: "PRJ123",
+    credentialId: "KID456",
+    privateKey: escaped,
+    nowSec: 1_800_000_000,
+    ttlSec: 900,
+  });
+  assert.equal(expSec, 1_800_000_900);
+  const [h, p, s] = token.split(".");
+  assert.deepEqual(JSON.parse(Buffer.from(h, "base64url").toString("utf8")), { alg: "EdDSA", kid: "KID456" });
+  const payload = JSON.parse(Buffer.from(p, "base64url").toString("utf8"));
+  assert.equal(payload.sub, "PRJ123");
+  assert.equal(payload.iat, 1_799_999_970);
+  assert.equal(payload.exp, 1_800_000_900);
+  assert.equal(verify(null, Buffer.from(`${h}.${p}`), publicKey, Buffer.from(s, "base64url")), true);
+
+  // 版本选择与路径规范（v1 纬度在前、最多两位小数）
+  assert.equal(resolveApiVersion({ projectId: "P", credentialId: "K", privateKeyPem: pem }), "v1");
+  assert.equal(resolveApiVersion({ apiKey: "k" }), "v7");
+  assert.equal(resolveApiVersion({ apiKey: "k", apiVersion: "v1" }), "v1");
+  assert.deepEqual(weatherRequestSpec("v1", 116.4074, 39.9042), {
+    path: "/weather/v1/current/39.90/116.41",
+    params: { lang: "zh" },
+  });
+
+  // v1 湿度是 0..1 比例，必须换算为 0..100，否则闷热/回潮规则静默失效
+  assert.deepEqual(
+    parseWeatherResponse(
+      { temperature: { value: 31.4 }, humidity: 0.72, wind: { speed: { value: 12 } }, condition: { text: "多云" } },
+      "v1"
+    ),
+    { tempC: 31.4, humidity: 72, windSpeed: 12, text: "多云" }
+  );
+  assert.equal(parseWeatherResponse({ temperature: { value: 20 }, humidity: 1 }, "v1")?.humidity, 100);
+  assert.equal(parseWeatherResponse({ temperature: { value: 20 }, humidity: 0 }, "v1")?.humidity, 0);
+  // v7 兼容不变
+  assert.deepEqual(
+    parseWeatherResponse(
+      { code: "200", now: { temp: "22", humidity: "55", windSpeed: "8", text: "晴" } },
+      "v7"
+    ),
+    { tempC: 22, humidity: 55, windSpeed: 8, text: "晴" }
+  );
+});
+
+test("API 安全加固：GET 跨站拒收 + 无 Content-Length 的 chunked 超大包照样 413", async () => {
+  const { fromOwnOriginGet, readBoundedJson } = await import("@/lib/ratelimit");
+  const getReq = (h: Record<string, string>) => new Request("https://x/api/context", { headers: new Headers(h) });
+  assert.equal(fromOwnOriginGet(getReq({ "sec-fetch-site": "cross-site" })), false);
+  assert.equal(fromOwnOriginGet(getReq({ "sec-fetch-site": "same-origin" })), true);
+  assert.equal(fromOwnOriginGet(getReq({})), true);
+
+  // 省略 Content-Length、通过流式 chunk 超过 64 字节上限 → 仍返回 413
+  const stream = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(new TextEncoder().encode(JSON.stringify({ text: "a".repeat(200) })));
+      ctrl.close();
+    },
+  });
+  const chunkedReq = new Request("https://x/api/parse-intent", {
+    method: "POST",
+    body: stream,
+    // @ts-expect-error Node fetch RequestInit supports duplex
+    duplex: "half",
+  });
+  const res = await readBoundedJson(chunkedReq, 64);
+  assert.deepEqual(res, { ok: false, status: 413 });
+
+  const smallReq = new Request("https://x/api/parse-intent", {
+    method: "POST",
+    body: JSON.stringify({ text: "去开会" }),
+  });
+  assert.deepEqual(await readBoundedJson(smallReq, 1024), { ok: true, data: { text: "去开会" } });
+});
+
+test("启发式词库扩展：常见职场/餐桌/运动与庄重场合可识别", () => {
+  assert.equal(heuristic("下午跟投资人 pitch").occasion, "formal");
+  assert.equal(heuristic("和老板 1on1").occasion, "formal");
+  assert.equal(heuristic("晚上吃 omakase 约会").meal, true);
+  assert.equal(heuristic("下班去 gym").occasion, "sport");
+  assert.equal(heuristic("明天参加告别仪式").occasion, "formal");
+  assert.equal(heuristic("陪家人去急诊").fragranceFree, true);
+});
+
+test("TtlCache：过期失效 + 命中 LRU 提权 + 有界淘汰", async () => {
+  const { TtlCache } = await import("@/lib/ttl-cache");
+  const c = new TtlCache<string>(1000, 2);
+  c.set("a", "1", 0);
+  c.set("b", "2", 100);
+  // 命中 a 后提权为最新，满容插入 c 应淘汰更冷的 b
+  assert.equal(c.get("a", 200), "1");
+  c.set("c", "3", 300);
+  assert.equal(c.get("a", 400), "1");
+  assert.equal(c.get("b", 400), undefined);
+  assert.equal(c.get("c", 400), "3");
+  // 超过 TTL 后自动失效并清理
+  assert.equal(c.get("a", 1001), undefined);
+  assert.equal(c.size, 1);
 });

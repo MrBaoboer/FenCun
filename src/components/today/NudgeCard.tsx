@@ -3,6 +3,7 @@
 // Additional terms under AGPL-3.0 §7 — see LICENSE.
 
 "use client";
+import { memo } from "react";
 import { Eyebrow } from "@/components/ui";
 import { nameParts } from "@/lib/format";
 import type { Nudge } from "@/lib/hooks";
@@ -30,7 +31,7 @@ const CAUSE_LABEL = {
   venue: "场合偏封闭",
 } as const;
 
-export function NudgeCard({ nudge, onPick }: { nudge: Nudge; onPick: (id: number) => void }) {
+export const NudgeCard = memo(function NudgeCard({ nudge, onPick }: { nudge: Nudge; onPick: (id: number) => void }) {
   if (nudge.kind === "dusty") {
     const np = nameParts(nudge.perfume);
     return (
@@ -84,4 +85,4 @@ export function NudgeCard({ nudge, onPick }: { nudge: Nudge; onPick: (id: number
       )}
     </div>
   );
-}
+});

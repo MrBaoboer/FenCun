@@ -242,5 +242,9 @@ test("演示香柜：四季的最常喷瓶都唯一，且反馈足以让壁垒�
       [...bias.values()].some((b) => Math.abs(b.perceivedStrength) >= 0.4),
       `${s.label}：没有一瓶跨过画像页门槛，壁垒在演示里是隐形的`
     );
+    assert.ok(
+      [...bias.values()].some((b) => (b.successConfigs?.length ?? 0) > 0),
+      `${s.label}：演示香柜应沉淀出至少一条成功配置，让「按你上次满意的量」可见`
+    );
   }
 });

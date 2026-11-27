@@ -80,15 +80,31 @@ export function cnIntToNumber(s: string): number | null {
   const UNIT: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
   let total = 0;
   let digit = -1;
+  let lastUnit = Infinity;
   let seen = false;
   for (const ch of s) {
     if (ch in DIGIT) {
-      digit = DIGIT[ch];
+      const val = DIGIT[ch];
+      // 连续两个数字之间没有进制单位（如「五六」「两三」「五两」）不是一个合法整数，
+      // 而是中文模糊范围词。此前直接覆写 digit，把「五两下」误折算成 2 并放行。
+      // 唯一例外是「一百零五」这类中间补零（total > 0 && digit === 0 && val > 0）。
+      if (digit >= 0) {
+        if (digit === 0 && total > 0 && val > 0) {
+          digit = val;
+        } else {
+          return null;
+        }
+      } else {
+        digit = val;
+      }
       seen = true;
     } else if (ch in UNIT) {
+      const u = UNIT[ch];
+      if (u >= lastUnit) return null; // 进制必须递减（拒收「十百」等乱序）
       // 「十五」的十前面没有数字，按 1 算；「二十」的十前面有 2
-      total += (digit >= 0 ? digit : 1) * UNIT[ch];
+      total += (digit >= 0 ? digit : 1) * u;
       digit = -1;
+      lastUnit = u;
       seen = true;
     } else {
       return null;
@@ -126,20 +142,26 @@ export function findInventedNumbers(text: string, allowed: Set<string>): string[
  * 量词范围与中文那一侧刻意一致——留香、喷量、社交距离，正是只给档位与区间的三件事。
  * 百分比与温度不在其中：它们本来就是我们逐字给出的读数，不构成"点值承诺"。
  */
-const AR_UNIT = "(?:小时|分钟|钟头|秒|毫升|ml|滴|下|喷|泵|厘米|公分|米|cm|天|周)";
-const AR_PAIR = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*个?\\s*(${AR_UNIT})`, "g");
+// 英文单位不区分大小写，并加负向字母边界 (?![a-z])，避免误伤「212 Heroes」一类英文香名
+const AR_UNIT =
+  "(?:小时|分钟|钟头|秒|毫升|滴|下|喷|泵|厘米|公分|米|天|周|(?:ml|cm|hours?|hrs?|h|minutes?|mins?)(?![a-z]))";
+const AR_PAIR = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*个?\\s*(${AR_UNIT})`, "gi");
 /** 区间：2–3 下 / 2-3 下 / 2~3 下 / 2 到 3 下 */
-const AR_RANGE = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(?:[-–—~～]|到|至)\\s*(\\d+(?:\\.\\d+)?)\\s*个?\\s*(${AR_UNIT})`, "g");
+const AR_RANGE = new RegExp(
+  `(\\d+(?:\\.\\d+)?)\\s*(?:[-–—~～]|到|至)\\s*(\\d+(?:\\.\\d+)?)\\s*个?\\s*(${AR_UNIT})`,
+  "gi"
+);
 
 /** 事实里出现过的「数+量词」组合，区间按两个端点展开 */
 export function allowedUnitPairs(facts: string): Set<string> {
   const f = normalize(facts);
   const out = new Set<string>();
   for (const m of f.matchAll(AR_RANGE)) {
-    out.add(`${m[1]}${m[3]}`);
-    out.add(`${m[2]}${m[3]}`);
+    const u = m[3].toLowerCase();
+    out.add(`${m[1]}${u}`);
+    out.add(`${m[2]}${u}`);
   }
-  for (const m of f.matchAll(AR_PAIR)) out.add(`${m[1]}${m[2]}`);
+  for (const m of f.matchAll(AR_PAIR)) out.add(`${m[1]}${m[2].toLowerCase()}`);
   return out;
 }
 
@@ -147,7 +169,33 @@ export function findUnitMismatch(text: string, allowedPairs: Set<string>): strin
   const t = normalize(text);
   const bad: string[] = [];
   for (const m of t.matchAll(AR_PAIR)) {
-    if (!allowedPairs.has(`${m[1]}${m[2]}`)) bad.push(m[0]);
+    if (!allowedPairs.has(`${m[1]}${m[2].toLowerCase()}`)) bad.push(m[0]);
+  }
+  return bad;
+}
+
+/**
+ * 温度正负号错位守卫。
+ *
+ * extractDigits 只抽无符号数字：当 tempC = -5 时白名单里装的是 "5"，模型漏写负号输出
+ * 「今天 5℃」会原样放行；反之 5℃ 被错写成「-5℃」也一样。
+ * 允许中文里的自然表达「零下 5℃ / 零下 5 度 / 负 5℃」，只在真正丢失或捏造负号时拦截。
+ */
+export function findTempSignMismatch(text: string, tempC?: number): string[] {
+  if (typeof tempC !== "number" || !Number.isFinite(tempC)) return [];
+  const t = normalize(text);
+  const bad: string[] = [];
+  const rounded = Math.round(tempC);
+  const absTargets = new Set([String(Math.abs(rounded)), String(Math.abs(tempC))]);
+  for (const m of t.matchAll(/(\d+(?:\.\d+)?)\s*(?:℃|°C|°|度)/gi)) {
+    const idx = m.index ?? 0;
+    const before = t.slice(Math.max(0, idx - 4), idx);
+    const hasNeg = /(?:零下|负|[-−])\s*$/.test(before);
+    if (rounded < 0 && absTargets.has(m[1]) && !hasNeg) {
+      bad.push(m[0]);
+    } else if (rounded >= 0 && hasNeg) {
+      bad.push(`-${m[0]}`);
+    }
   }
   return bad;
 }
@@ -165,6 +213,13 @@ export function findPseudoPreciseCN(text: string, facts: string): string[] {
   const pairs = allowedUnitPairs(f);
   const bad: string[] = [];
   for (const m of t.matchAll(CN_PSEUDO)) {
+    // 「零下 5℃ / 零下五度」是中文零下温度表达，不是「0 下」喷量；仅当后接数字时豁免
+    if (
+      m[0] === "零下" &&
+      /^\s*(?:\d|[〇零一二两三四五六七八九十])/.test(t.slice((m.index ?? 0) + m[0].length))
+    ) {
+      continue;
+    }
     // ① 逐字出现在事实里 = 是我们自己的措辞，不是它编的
     if (f.includes(m[0])) continue;
     const g = m.groups;

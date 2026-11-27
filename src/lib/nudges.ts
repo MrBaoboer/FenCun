@@ -47,10 +47,19 @@ export interface NudgeInput {
 }
 
 export function pickNudges({ lib, userPerfumes, feedbacks, ctx, rec, now }: NudgeInput): Nudge[] {
-  const bias = aggregateBias(feedbacks, now);
   const primaryId = rec.primary?.perfume.id;
   const byId = new Map(lib.map((p) => [p.id, p]));
   const uById = new Map(userPerfumes.map((u) => [u.perfumeId, u]));
+  // 直接复用 recommend() 已算好的全柜 ScoredPick，避免对同一情境重复跑 aggregateBias 与 buildPick；
+  // 若单测只传了部分 ranked 才懒计算兜底，保持纯函数契约完全不变。
+  const pickById = new Map(rec.ranked.map((r) => [r.perfume.id, r]));
+  let lazyBias: ReturnType<typeof aggregateBias> | null = null;
+  const pickOf = (p: Perfume): ScoredPick => {
+    const hit = pickById.get(p.id);
+    if (hit) return hit;
+    if (!lazyBias) lazyBias = aggregateBias(feedbacks, now);
+    return buildPick(p, ctx, lazyBias.get(p.id));
+  };
   const hasHistory = feedbacks.length >= 2; // 已有用香习惯
   const nudges: Nudge[] = [];
 
@@ -65,7 +74,7 @@ export function pickNudges({ lib, userPerfumes, feedbacks, ctx, rec, now }: Nudg
     })
     .map((p) => {
       const u = uById.get(p.id)!;
-      return { p, u, pick: buildPick(p, ctx, bias.get(p.id)) };
+      return { p, u, pick: pickOf(p) };
     })
     .filter((x) => x.pick.verdict === "good" && x.p.id !== primaryId)
     .sort((a, b) => b.pick.score - a.pick.score);
@@ -100,7 +109,7 @@ export function pickNudges({ lib, userPerfumes, feedbacks, ctx, rec, now }: Nudg
   }
   if (habitualId == null || habitualId === primaryId) return nudges;
 
-  const hp = buildPick(byId.get(habitualId)!, ctx, bias.get(habitualId));
+  const hp = pickOf(byId.get(habitualId)!);
   // 柜里每一瓶都是 avoid 时，这张卡会退化成"随便点一瓶说它不合适"——
   // 而主推卡此时已经把「今天没有合适的」整件事说完了，再叠一张只是噪音。
   //

@@ -275,9 +275,41 @@ export function recommend(
   return { primary, alternatives, ranked, allAvoid };
 }
 
+/**
+ * 换瓶后的备选列表计算。**纯函数、可单测，与 recommend() 共用同一条 avoid 滤网**。
+ *
+ * 此前 page.tsx 在 isSelected=true 时直接遍历 rec.ranked，漏掉了 `verdict !== "avoid"` 过滤，
+ * 导致用户只要换过一次瓶，「也可以考虑」下面就会重新冒出引擎自己判「今天不建议」的瓶。
+ * 规则和主推位一致：非全柜皆 avoid 时一律滤掉 avoid；主推被顶掉时优先纳回首位。
+ */
+export function alternativesFor(
+  rec: Pick<ReturnType<typeof recommend>, "primary" | "alternatives" | "ranked" | "allAvoid">,
+  activePick: ScoredPick | null,
+  isSelected: boolean
+): ScoredPick[] {
+  if (!isSelected || !activePick) return rec.alternatives;
+  const ok = (pk: ScoredPick) => rec.allAvoid || pk.verdict !== "avoid";
+  const out: ScoredPick[] = [];
+  if (rec.primary && rec.primary.perfume.id !== activePick.perfume.id && ok(rec.primary)) {
+    out.push(rec.primary);
+  }
+  for (const pk of rec.ranked) {
+    if (out.length >= 3) break;
+    if (pk.perfume.id === activePick.perfume.id) continue;
+    if (!ok(pk)) continue;
+    if (out.some((o) => o.perfume.id === pk.perfume.id)) continue;
+    out.push(pk);
+  }
+  return out.slice(0, 3);
+}
+
+export { STRENGTH_BIAS_THRESHOLD } from "./usage";
+
 // 由反馈聚合为个人偏置（简单、可感、不需大数据）。
 // 设计要点：① 正负双向信号 + 按月轻度衰减（口味会变，偏置不能只增不减、锁死不动）；
-// ② 环境归因过的"淡了"不进喷量校准（那笔算天气的）；③「刚好」沉淀成功配置，供同情境直接复用。
+// ② 单次新鲜反馈权重 0.5（> 0.4 门槛），确保次日兑现「下次少喷半下 / 多喷一点」，约两个月后自然回落；
+// ③ 环境与嗅觉适应归因过的"淡了"不进喷量校准；④「刚好」沉淀成功配置，供同情境直接复用；
+// ⑤ 折叠前按时间升序排列，避免导入的乱序备份破坏「最新成功配置」与「反向反馈抵消」顺序。
 //
 // now 不给默认值。它曾默认取 Date.now()，漏传照样能跑：演示香柜的四季用例漏传过，衰减按
 // 「跑测试的那天」算，2026-10-18 起一行没改就红了；pickNudges 收了 now 却没往下传，同样的
@@ -289,7 +321,8 @@ export function aggregateBias(feedbacks: Feedback[], now: number): Map<number, B
     grouped.get(f.perfumeId)!.push(f);
   }
   const map = new Map<number, Bias>();
-  for (const [id, fs] of grouped) {
+  for (const [id, rawFs] of grouped) {
+    const fs = [...rawFs].sort((a, b) => a.at - b.at);
     let like = 0;
     let strength = 0;
     const mismatch: Partial<Record<Occasion, number>> = {};
@@ -309,7 +342,9 @@ export function aggregateBias(feedbacks: Feedback[], now: number): Map<number, B
           else configs.push(cfg);
         }
       } else if (f.rating === "too_strong") {
-        strength += 0.4 * w;
+        // 单次 0.5 跨过 STRENGTH_BIAS_THRESHOLD(0.4)：兑现「下次少喷半下」，约 65 天衰减回中性；
+        // 两次叠至 ~0.95 跨过 0.7 强收档（下限同降）。此前 0.4 与门槛 0.4 重合，1 秒后即失效。
+        strength += 0.5 * w;
         like -= 0.1 * w;
       } else if (f.rating === "too_weak") {
         // 两类"淡了"都不进喷量校准：
@@ -320,7 +355,7 @@ export function aggregateBias(feedbacks: Feedback[], now: number): Map<number, B
         const attributed =
           f.tags?.includes("env_attributed") || f.tags?.includes("adaptation_attributed");
         if (!attributed) {
-          strength -= 0.4 * w;
+          strength -= 0.5 * w;
           like -= 0.05 * w;
         }
       } else if (f.rating === "scene_mismatch") {

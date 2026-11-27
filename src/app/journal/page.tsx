@@ -7,12 +7,15 @@
 // 用户零写作负担；留白不谴责：无香的日子也是分寸，绝无「断签」概念。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@/lib/store";
-import { monthGrid, dateKey, familyColor } from "@/lib/journal";
-import { OCCASION_LABEL } from "@/lib/format";
+import { useApp } from "@/components/AppProvider";
+import { useLibraryPerfumes } from "@/lib/hooks";
+import { monthGrid, dateKey, dominantFamily, familyColor } from "@/lib/journal";
+import { OCCASION_LABEL, nameParts } from "@/lib/format";
 import { Eyebrow } from "@/components/ui";
-import type { WearEntry } from "@/lib/types";
+import type { Occasion, Perfume, WearEntry } from "@/lib/types";
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
+const RETRO_OCCASIONS: Occasion[] = ["commute", "work", "date", "social", "formal", "home", "sport"];
 const RATING_ZH: Record<string, string> = {
   too_weak: "淡了点",
   perfect: "刚好",
@@ -25,11 +28,16 @@ export default function JournalPage() {
   const wearLog = useStore((s) => s.wearLog);
   const feedbacks = useStore((s) => s.feedbacks);
   const setWearNote = useStore((s) => s.setWearNote);
+  const logWear = useStore((s) => s.logWear);
+  const lib = useLibraryPerfumes();
+  const { nowMinute } = useApp();
 
-  const now = new Date();
-  const todayKey = dateKey(now.getTime());
-  const [view, setView] = useState({ y: now.getFullYear(), m: now.getMonth() });
-  const [selected, setSelected] = useState<string>(todayKey);
+  const now = new Date(nowMinute);
+  const todayKey = dateKey(nowMinute);
+  const [view, setView] = useState(() => ({ y: now.getFullYear(), m: now.getMonth() }));
+  const [selected, setSelected] = useState<string>(() => todayKey);
+  const [retroDay, setRetroDay] = useState<string | null>(null);
+  const [retroOcc, setRetroOcc] = useState<Occasion>("commute");
 
   const byDay = useMemo(() => new Map(wearLog.map((e) => [e.d, e])), [wearLog]);
   const weeks = useMemo(() => monthGrid(view.y, view.m), [view]);
@@ -160,16 +168,114 @@ export default function JournalPage() {
         />
       ) : (
         <div className="card px-5 py-5">
-          <Eyebrow className="eyebrow-mute">{formatDay(selected)}</Eyebrow>
-          <p className="serif mt-2 text-[0.9rem] leading-relaxed text-ink-faint">
-            {wearLog.length === 0
-              ? "香历还空着。去「今日」采纳一瓶，它就落在这里。"
-              : selected === todayKey
-              ? "今天还没记。去「今日」采纳一瓶，这一天就有颜色了。"
-              : "这天没有记录。无香的日子，也是分寸。"}
-          </p>
+          <div className="flex items-center justify-between gap-3">
+            <Eyebrow className="eyebrow-mute">{formatDay(selected)}</Eyebrow>
+            {lib.length > 0 && retroDay !== selected && (
+              <button
+                type="button"
+                onClick={() => setRetroDay(selected)}
+                className="py-0.5 text-[0.78rem] text-ink-faint underline-offset-4 hover:text-ink hover:underline"
+              >
+                补记一瓶
+              </button>
+            )}
+          </div>
+          {retroDay === selected && lib.length > 0 ? (
+            <RetroLogForm
+              day={selected}
+              perfumes={lib}
+              occasion={retroOcc}
+              onOccasionChange={setRetroOcc}
+              onPick={(p) => {
+                // 补记历史日期绝不编造当时气温：tempC 诚实记为 null（反伪精确）
+                logWear({
+                  d: selected,
+                  perfumeId: p.id,
+                  name: nameParts(p).primary,
+                  fam: dominantFamily(p).key,
+                  occasion: retroOcc,
+                  tempC: null,
+                  weatherText: "",
+                  feel: "mild",
+                });
+                setRetroDay(null);
+              }}
+              onCancel={() => setRetroDay(null)}
+            />
+          ) : (
+            <p className="serif mt-2 text-[0.9rem] leading-relaxed text-ink-faint">
+              {wearLog.length === 0
+                ? "香历还空着。去「今日」采纳一瓶，它就落在这里。"
+                : selected === todayKey
+                ? "今天还没记。去「今日」采纳一瓶，这一天就有颜色了。"
+                : "这天没有记录。无香的日子，也是分寸。"}
+            </p>
+          )}
         </div>
       )}
+    </div>
+  );
+}
+
+function RetroLogForm({
+  day,
+  perfumes,
+  occasion,
+  onOccasionChange,
+  onPick,
+  onCancel,
+}: {
+  day: string;
+  perfumes: Perfume[];
+  occasion: Occasion;
+  onOccasionChange: (o: Occasion) => void;
+  onPick: (p: Perfume) => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="mt-3 flex flex-col gap-3">
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label={`为 ${day} 选择场合`}>
+        {RETRO_OCCASIONS.map((o) => (
+          <button
+            key={o}
+            type="button"
+            data-active={occasion === o}
+            onClick={() => onOccasionChange(o)}
+            className="chip serif px-2.5 py-1 text-[0.78rem]"
+          >
+            {OCCASION_LABEL[o] ?? o}
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-col divide-y divide-line">
+        {perfumes.map((p) => {
+          const np = nameParts(p);
+          return (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => onPick(p)}
+              className="flex items-center justify-between py-2.5 text-left transition-opacity hover:opacity-75"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: dominantFamily(p).color }}
+                />
+                <span className="serif truncate text-[0.92rem] font-semibold text-ink">{np.primary}</span>
+              </span>
+              <span className="shrink-0 text-[0.76rem] text-accent">记入这天</span>
+            </button>
+          );
+        })}
+      </div>
+      <button
+        type="button"
+        onClick={onCancel}
+        className="self-end py-1 text-[0.78rem] text-ink-faint hover:text-ink"
+      >
+        取消
+      </button>
     </div>
   );
 }

@@ -10,13 +10,10 @@ import type { Perfume } from "./types";
 
 let searchCache: MiniSearch<Perfume> | null = null;
 
-// 自定义分词：拉丁词整体小写，CJK 拆成单字，使中文也可检索
+// 自定义分词：拉丁词整体小写，CJK 拆成单字，使中文也可检索（正则提升至模块级避免重复编译）
+const TOKEN_RE = /[a-z0-9]+|[一-鿿]/g;
 function tokenize(text: string): string[] {
-  const tokens: string[] = [];
-  const re = /[a-zA-Z0-9]+|[一-鿿]/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) tokens.push(m[0].toLowerCase());
-  return tokens;
+  return text.toLowerCase().match(TOKEN_RE) ?? [];
 }
 
 export function buildSearch(perfumes: Perfume[]): MiniSearch<Perfume> {
@@ -41,7 +38,12 @@ export function buildSearch(perfumes: Perfume[]): MiniSearch<Perfume> {
       ...p,
       nameZh: p.nameZh ?? "",
       aliasText: (p.aliases ?? []).join(" "),
-      notesText: p.notesFlat.join(" "),
+      notesText: [
+        ...(p.notes?.top ?? []),
+        ...(p.notes?.middle ?? []),
+        ...(p.notes?.base ?? []),
+        ...(p.notesFlat ?? []),
+      ].join(" "),
     })) as unknown as Perfume[]
   );
   searchCache = ms;
@@ -84,11 +86,9 @@ export function loadExtSearch(): Promise<MiniSearch<ExtIndexEntry> | null> {
             combineWith: "OR",
           },
         });
-        // addAllAsync 而不是 addAll：3.6 万条同步建索引实测独占主线程约 0.5 秒，
-        // 而它恰好发生在搜索框获得焦点的那一刻——「搜名秒加」这条冷启动承诺的入口上，
-        // 用户此时正准备打字，输入却半秒没有反应。
-        // addAllAsync 分片让出事件循环，总耗时相当，但每一片之间都能响应输入。
-        await ms.addAllAsync(entries, { chunkSize: 1000 });
+        // addAllAsync 分片让出事件循环，每片 400 条压在单帧预算（<10ms）以内，
+        // 索引预热与打字/IME 输入并发时依然保持丝滑不掉帧。
+        await ms.addAllAsync(entries, { chunkSize: 400 });
         return ms;
       } catch {
         extIndexPromise = null; // 失败允许下次重试

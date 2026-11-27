@@ -3,37 +3,43 @@
 // Additional terms under AGPL-3.0 §7 — see LICENSE.
 
 "use client";
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
+
+type Theme = "day" | "night";
+
+function subscribeTheme(onChange: () => void): () => void {
+  const mo = new MutationObserver(onChange);
+  mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  return () => mo.disconnect();
+}
+
+function getThemeSnapshot(): Theme {
+  return document.documentElement.dataset.theme === "night" ? "night" : "day";
+}
+
+function getServerThemeSnapshot(): Theme | null {
+  return null;
+}
 
 export function ThemeToggle() {
-  const [theme, setTheme] = useState<"day" | "night" | null>(null);
-
   // 单一事实源是 <html data-theme>（首帧由 layout 内联脚本定，默认明韵）。
-  // 这里用 MutationObserver 跟随而不是自持一份状态：外部改写 data-theme 时
-  //（截图脚本会直接设，将来若加别的入口同理）图标与 aria-label 不会和实际主题脱节。
-  useEffect(() => {
-    const read = () =>
-      setTheme((document.documentElement.dataset.theme as "day" | "night") || "day");
-    read();
-    const mo = new MutationObserver(read);
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => mo.disconnect();
-  }, []);
+  // 用 useSyncExternalStore 订阅 MutationObserver，消除挂载期 effect 内同步 setState：
+  // 外部直接改写 data-theme（如截图脚本）也能实时同步，且 SSR 首帧返回 null 避免水合冲突。
+  const theme = useSyncExternalStore(subscribeTheme, getThemeSnapshot, getServerThemeSnapshot);
 
   function toggle() {
     const el = document.documentElement;
-    // 以 DOM 当前值为准取反（而非组件状态），杜绝"首次点击没反应"
-    const next = el.dataset.theme === "night" ? "day" : "night";
+    // 以 DOM 当前值为准取反（而非闭包快照），杜绝"首次点击没反应"
+    const next: Theme = el.dataset.theme === "night" ? "day" : "night";
     el.classList.add("theme-switching"); // 本次切换禁用过渡，避免城市名等淡入
     el.dataset.theme = next;
     try {
       localStorage.setItem("fencun-theme", next);
     } catch {}
-    setTheme(next);
     requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove("theme-switching")));
   }
 
-  // 挂载前占位，避免 SSR/客户端不一致
+  // SSR 阶段占位，避免水合不一致
   if (!theme) return <span className="block h-5 w-5" aria-hidden />;
 
   return (

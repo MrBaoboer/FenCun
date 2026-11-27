@@ -9,21 +9,16 @@ import puppeteer from "puppeteer-core";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findChromeExecutable } from "./find-chrome.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const OUT_DIR = path.join(ROOT, ".scratch", "shots");
 const BASE = process.env.SHOT_BASE || "http://localhost:3000";
 
-const CHROME_CANDIDATES = [
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-];
-const executablePath = CHROME_CANDIDATES.find((p) => fs.existsSync(p));
+const executablePath = findChromeExecutable();
 if (!executablePath) {
-  console.error("找不到 Chrome/Edge");
+  console.error("找不到 Chrome/Chromium/Edge，可通过环境变量 CHROME_PATH 指定可执行文件路径");
   process.exit(1);
 }
 
@@ -143,9 +138,9 @@ try {
     }, t.theme);
 
     try { await page.evaluate(() => document.fonts && document.fonts.ready); } catch {}
-    // 等 DeepSeek 解读落定：今日页 loading 眉标「斟酌措辞…」消失才截；其它页立即通过。最多 12s
+    // 等 DeepSeek 解读落定：今日页 loading 眉标「正在斟酌」消失才截；其它页立即通过。最多 12s
     try {
-      await page.waitForFunction(() => !document.body.innerText.includes("斟酌措辞"), { timeout: 12000, polling: 400 });
+      await page.waitForFunction(() => !document.body.innerText.includes("正在斟酌"), { timeout: 12000, polling: 400 });
     } catch {}
     await new Promise((r) => setTimeout(r, 1500));
 

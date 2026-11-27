@@ -24,6 +24,7 @@ import puppeteer from "puppeteer-core";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findChromeExecutable } from "./find-chrome.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -104,15 +105,9 @@ function packIco(entries) {
   return Buffer.concat([header, dir, ...entries.map((e) => e.buf)]);
 }
 
-const CHROME_CANDIDATES = [
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-];
-const executablePath = CHROME_CANDIDATES.find((p) => fs.existsSync(p));
+const executablePath = findChromeExecutable();
 if (!executablePath) {
-  console.error("找不到 Chrome/Edge");
+  console.error("找不到 Chrome/Chromium/Edge，可通过环境变量 CHROME_PATH 指定可执行文件路径");
   process.exit(1);
 }
 

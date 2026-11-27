@@ -6,15 +6,17 @@
 // 决策权在规则引擎，这里只负责表达；严禁编造、严禁伪精确数字；失败降级为模板。
 // 三道代码级防线：① avoid 不许被说软、② good 不许被说反（共用同一条否定语义正则）；
 // ③ 数字白名单——出现任何我们没给过的数字，整段丢弃、退模板。
+import { randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { allow, clientKey, withinDailyBudget, fromOwnPage } from "@/lib/ratelimit";
+import { allow, clientKey, withinDailyBudget, fromOwnPage, readBoundedJson } from "@/lib/ratelimit";
 import { classifyFetchError, describeChoice, logDegrade, readUpstreamError } from "@/lib/llmlog";
 import {
   extractDigits,
   findInventedNumbers,
   findPseudoPreciseCN,
   findUnitMismatch,
+  findTempSignMismatch,
   allowedUnitPairs,
 } from "@/lib/numguard";
 
@@ -73,7 +75,7 @@ export type ExplainInput = z.infer<typeof ExplainSchema>;
  * 结束定界符，后面的内容就落到围栏之外了——而铁律 8 只声称忽略"定界符之间"的内容，
  * 按它自己的措辞，围栏外的那段不在豁免范围内。猜不到的 nonce 就没有这个问题。
  */
-const fenceToken = () => `u-${Math.random().toString(36).slice(2, 10)}`;
+const fenceToken = () => `u-${randomBytes(6).toString("hex")}`;
 
 const systemPrompt = (fence: string) => `你是「氛寸」——懂香水、懂场景、有分寸感的用香顾问。把下面这些已经由规则引擎算好的客观事实，说成一段自然的中文话。
 
@@ -83,7 +85,7 @@ const systemPrompt = (fence: string) => `你是「氛寸」——懂香水、懂
    留香、喷量、距离三件事**逐字照抄**我给的措辞，一个字都不要改写。
    喷量尤其要注意：我给的是**总量**，不是每个部位的量。全文只说一次，写成「喷 2 下，落在手腕、颈侧」这种形式。
    不要写成「两下」，不要写成「一下」，不要用「各喷……」，更不要把总量摊到各个部位上（我给「2 下」配两个部位，不等于每处 2 下，也不等于每处 1 下）。
-3. 语气克制、笃定，像懂行的朋友在旁边说一句话。2~4 句，不谄媚、不堆砌形容词、不用感叹号；不讲原理、不科普，同一件事只说一遍。
+3. 语气克制、笃定，像懂行的朋友在旁边说一句话。2~4 句，不谄媚、不堆砌形容词、不用感叹号；不讲原理、不科普，同一件事只说一遍。卡片顶部已展示城市与气温，不必每次以「今天某城几度」机械开头——优先讲「为什么适合此刻 / 你的个人校准 / 风险取舍」。
 4. 直接输出这段话本身，不要前缀、标题、引号、要点符号，也不要说明你在做什么。
 5. 有风险提示就自然地带一句，说完就停，不说教、不补叮嘱。
 6. 关于「裁决」字段，务必据此定调，不要一味迁就用户：
@@ -142,24 +144,22 @@ export function template(input: ExplainInput): string {
  * Vercel 有 4.5MB 的平台上限兜着，但 AGPL 自托管没有。
  */
 const MAX_BODY = 8 * 1024;
-function tooLarge(req: NextRequest): boolean {
-  const len = Number(req.headers.get("content-length") ?? 0);
-  return Number.isFinite(len) && len > MAX_BODY;
-}
 
 export async function POST(req: NextRequest) {
-  // 来源校验排在最前：它比 Content-Length 更便宜，且这一条不该产出降级模板——
+  // 来源校验排在最前：它比读体更便宜，且这一条不该产出降级模板——
   // 跨源请求不是"我们的用户拿不到解读"，而是根本不该被服务。
   if (!fromOwnPage(req)) return NextResponse.json({ error: "bad_origin" }, { status: 403 });
-  if (tooLarge(req)) return NextResponse.json({ error: "too_large" }, { status: 413 });
-  let input: ExplainInput;
-  try {
-    const parsed = ExplainSchema.safeParse(await req.json());
-    if (!parsed.success) return NextResponse.json({ error: "bad_input" }, { status: 400 });
-    input = parsed.data;
-  } catch {
-    return NextResponse.json({ error: "bad_input" }, { status: 400 });
+  // 受限流式读体：同时挡 Content-Length 声明超限与 chunked 绕过
+  const body = await readBoundedJson(req, MAX_BODY);
+  if (!body.ok) {
+    return NextResponse.json(
+      { error: body.status === 413 ? "too_large" : "bad_input" },
+      { status: body.status }
+    );
   }
+  const parsed = ExplainSchema.safeParse(body.data);
+  if (!parsed.success) return NextResponse.json({ error: "bad_input" }, { status: 400 });
+  const input: ExplainInput = parsed.data;
 
   const fallback = template(input);
   // 无 key 或被限流 → 直接返回免费的规则模板（不打 DeepSeek），UX 不断、成本可控。
@@ -317,6 +317,8 @@ export async function POST(req: NextRequest) {
       // 气温与湿度两个小整数，模型不必编新数字、把它们挪个槽位就成了伪精确
       //（见 numguard.ts:findUnitMismatch）。
       ...findUnitMismatch(text, allowedPairs),
+      // 第四种形态：温度正负号丢失或凭空加负（如 -5℃ 错写成 5℃）
+      ...findTempSignMismatch(text, input.context.tempC),
     ];
     if (invented.length > 0) {
       // 这条原本是全路由唯一记日志的分支，措辞也自成一格（「[explain] LLM 编造数字被拦截」）。

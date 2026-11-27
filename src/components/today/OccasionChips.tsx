@@ -24,7 +24,7 @@ export function OccasionChips() {
   return (
     <div className="flex flex-col gap-2.5">
       <span className="eyebrow eyebrow-mute">今天去哪儿</span>
-      <div className="-mx-5 flex gap-2 overflow-x-auto px-5 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="chips-scroll -mx-5 flex gap-2 overflow-x-auto px-5 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {OCCASIONS.map((o) => (
           <button
             key={o.key}

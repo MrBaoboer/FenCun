@@ -3,8 +3,9 @@
 // Additional terms under AGPL-3.0 §7 — see LICENSE.
 
 "use client";
+import { memo } from "react";
 import Link from "next/link";
-import { Eyebrow, EvidenceBar, AccordBar, Stat } from "@/components/ui";
+import { Eyebrow, EvidenceBar, AccordBar, Stat, NotesTiers } from "@/components/ui";
 import {
   DISTANCE_LABEL,
   DISTANCE_HINT,
@@ -16,34 +17,15 @@ import {
 } from "@/lib/format";
 import type { ScoredPick, Context } from "@/lib/types";
 
-function NotesTiers({ notes }: { notes: ScoredPick["perfume"]["notes"] }) {
-  const tiers: [string, string[]][] = [
-    ["前调", notes.top],
-    ["中调", notes.middle],
-    ["后调", notes.base],
-  ];
-  const shown = tiers.filter(([, arr]) => arr.length > 0);
-  if (shown.length === 0) return null;
-  return (
-    <div className="flex flex-col gap-2">
-      <Eyebrow className="eyebrow-mute">前中后调</Eyebrow>
-      {shown.map(([label, arr]) => (
-        <div key={label} className="flex gap-3 text-[0.85rem]">
-          <span className="serif w-9 shrink-0 text-ink-faint">{label}</span>
-          <span className="serif text-ink-soft">{arr.join("、")}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-export function RecommendationCard({
+export const RecommendationCard = memo(function RecommendationCard({
   pick,
   ctx,
   isSelected,
+  wornToday,
   explainText,
   explainLoading,
   explainSource,
+  onAdoptPrimary,
   onChangeBottle,
   onReset,
   libCount,
@@ -52,9 +34,11 @@ export function RecommendationCard({
   pick: ScoredPick;
   ctx: Context;
   isSelected: boolean;
+  wornToday: boolean;
   explainText: string;
   explainLoading: boolean;
   explainSource: string;
+  onAdoptPrimary: () => void;
   onChangeBottle: () => void;
   onReset: () => void;
   libCount: number;
@@ -69,7 +53,7 @@ export function RecommendationCard({
   const weatherNorm = Math.max(0, Math.min(1, (pick.breakdown.weather - 0.7) / 0.6));
 
   return (
-    <article key={p.id} className="card animate-fade-up p-6">
+    <article className="card animate-fade-up p-6">
       {/* 眉标 + 右上角操作图标 */}
       <div className="flex items-center justify-between gap-3">
         {/* 柜里今天一瓶合适的都没有时，绝不能继续叫「今日之选」——
@@ -140,12 +124,8 @@ export function RecommendationCard({
         {p.styleTags[0] && <span className="text-ink-soft">　—　{p.styleTags.join(" · ")}</span>}
       </p>
 
-      {/* AI 解读 —— 金边引文 */}
-      <div className="mt-5 border-l-2 pl-4" style={{ borderColor: "var(--color-accent)" }}>
-        {/* 加载态的透明度到 55% 时，明韵下这段 16px/500 正文实测只有 4.18:1，
-            低于 WCAG AA 的 4.5（它不属于大字：需要 18.66px 粗体或 24px）。
-            而"在斟酌"这件事下面那行眉标已经说清了，正文没必要为此变得读不清。
-            解读措辞落定时补播一次——这一整块是换场合/换瓶后唯一会变的正文。 */}
+      {/* AI 解读 —— 金边引文（预留最小高度，减轻规则要点切到 DeepSeek 完整解读时的布局跳动） */}
+      <div className="mt-5 min-h-[4.75rem] border-l-2 pl-4" style={{ borderColor: "var(--color-accent)" }}>
         <p
           aria-live="polite"
           className={`serif text-[1rem] font-medium leading-[1.85] text-ink-soft transition-opacity duration-300 ${
@@ -190,10 +170,54 @@ export function RecommendationCard({
         </div>
       </div>
 
-      {/* 分寸建议（展开） */}
-      <details className="group mt-3">
+      {/* 落点常显：核心承诺「喷在哪」不再藏在折叠层里 */}
+      {pick.usage.placement.length > 0 && (
+        <div className="flex items-baseline justify-between gap-3 border-b border-line py-3 text-[0.84rem]">
+          <span className="eyebrow eyebrow-mute shrink-0">喷在哪</span>
+          <span className="serif text-right font-medium text-ink-soft">
+            {pick.usage.placement.join(" · ")}
+          </span>
+        </div>
+      )}
+
+      {/* 分寸提醒常显：有风险或织物留印提醒时直接透出，避免用户错过关键注意事项 */}
+      {pick.risks.length > 0 && (
+        <div className="mt-4 border-l-2 pl-3.5" style={{ borderColor: "var(--color-warn)" }}>
+          <Eyebrow className="!text-warn">分寸提醒</Eyebrow>
+          <ul className="mt-1.5 flex flex-col gap-1">
+            {pick.risks.map((r, i) => (
+              <li key={i} className="serif text-[0.85rem] leading-relaxed text-ink-soft">
+                {r}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* 主推采纳闭环：认可这一瓶时一键记入今天的香历与穿戴，不再只有「换瓶」才落账 */}
+      <div className="mt-4 flex items-center justify-between gap-3">
+        {wornToday ? (
+          <p className="serif flex items-center gap-2 text-[0.85rem] text-ink-soft">
+            <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
+            已记入今天的香历
+          </p>
+        ) : (
+          <button
+            type="button"
+            onClick={onAdoptPrimary}
+            className={`${
+              pick.verdict === "avoid" ? "btn-ghost" : "btn-primary"
+            } w-full py-2.5 text-[0.88rem]`}
+          >
+            {pick.verdict === "avoid" ? "还是用这瓶 · 记入香历" : "今天就用它"}
+          </button>
+        )}
+      </div>
+
+      {/* 更多依据与香气档案（展开） */}
+      <details className="group mt-2">
         <summary className="flex list-none items-center justify-center gap-1.5 py-2.5 text-[0.8rem] tracking-[0.12em] text-ink-faint transition-colors hover:text-ink-soft [&::-webkit-details-marker]:hidden">
-          <span className="group-open:hidden">展开分寸建议</span>
+          <span className="group-open:hidden">展开依据与香调</span>
           <span className="hidden group-open:inline">收起</span>
           <svg width="11" height="11" viewBox="0 0 24 24" className="transition-transform group-open:rotate-180">
             <path d="M6 9l6 6 6-6" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" />
@@ -202,27 +226,9 @@ export function RecommendationCard({
 
         <div className="flex flex-col gap-5 pb-2 pt-3">
           <div className="flex flex-col gap-2.5 text-[0.85rem]">
-            <DetailRow label="喷在哪" value={pick.usage.placement.join("、")} />
-            {/* 归因：这一档来自社区评价者的主观投票，不是测量值。
-                没票的那批（手动记一瓶、国货白名单里 sillage 为 null 的 444 条）换一句说法——
-                同一排里「留香」已经诚实写了「因人而异」，这一格不能拿不存在的投票给安全断言。
-                档名不再重复一遍：三指标行里已经印着，这里只说它对旁人意味着什么。 */}
             <DetailRow label="社交距离" value={`${DISTANCE_HINT[tier]} · ${sillageAttrib(p)}`} />
             <DetailRow label="留香" value={pick.usage.durationHint} />
           </div>
-
-          {pick.risks.length > 0 && (
-            <div className="border-l-2 pl-4" style={{ borderColor: "var(--color-warn)" }}>
-              <Eyebrow className="!text-warn">分寸提醒</Eyebrow>
-              <ul className="mt-1.5 flex flex-col gap-1">
-                {pick.risks.map((r, i) => (
-                  <li key={i} className="serif text-[0.85rem] leading-relaxed text-ink-soft">
-                    {r}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
 
           <div className="flex flex-col gap-3">
             <Eyebrow className="eyebrow-mute">匹配度</Eyebrow>
@@ -251,7 +257,7 @@ export function RecommendationCard({
       )}
     </article>
   );
-}
+});
 
 function DetailRow({ label, value }: { label: string; value: string }) {
   return (

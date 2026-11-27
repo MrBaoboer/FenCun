@@ -132,3 +132,44 @@ export function Stat({ label, value, sub }: { label: string; value: ReactNode; s
     </div>
   );
 }
+
+// 前中后调三层展示：RecommendationCard 与 PerfumeCard 共用单一组件
+export function NotesTiers({ notes }: { notes: { top: string[]; middle: string[]; base: string[] } }) {
+  const tiers: [string, string[]][] = [
+    ["前调", notes.top],
+    ["中调", notes.middle],
+    ["后调", notes.base],
+  ];
+  const shown = tiers.filter(([, arr]) => arr.length > 0);
+  if (shown.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <Eyebrow className="eyebrow-mute">前中后调</Eyebrow>
+      {shown.map(([label, arr]) => (
+        <div key={label} className="flex gap-3 text-[0.85rem]">
+          <span className="serif w-9 shrink-0 text-ink-faint">{label}</span>
+          <span className="serif text-ink-soft">{arr.join("、")}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// 底部撤销轻提示：今日页（采纳撤销）与香柜页（移出撤销）共用统一视觉与可访问性契约
+export function UndoToast({ message, onUndo }: { message: string; onUndo: () => void }) {
+  return (
+    <div
+      role="status"
+      className="animate-fade-up fixed inset-x-0 bottom-24 z-40 mx-auto flex w-[min(26rem,calc(100%-2rem))] items-center justify-between gap-3 rounded-card border border-line-strong bg-surface px-4 py-3 shadow-float"
+    >
+      <span className="serif min-w-0 truncate text-[0.85rem] text-ink-soft">{message}</span>
+      <button
+        type="button"
+        onClick={onUndo}
+        className="shrink-0 text-[0.85rem] font-semibold text-accent underline-offset-4 hover:underline"
+      >
+        撤销
+      </button>
+    </div>
+  );
+}

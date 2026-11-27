@@ -5,9 +5,9 @@
   "license": "AGPL-3.0-only",
   "author": "MrBaoboer (https://github.com/MrBaoboer)",
   "description": "氛寸 — 基于实时情境的个人用香决策 Agent",
-  "_engines注释": "运行时版本的唯一事实源：Vercel 用 engines.node 覆盖项目面板里选的版本，写在这里就不必去对一个仓库外、谁也审计不了的设置。选 24 是因为 Node 22 已于 2025-10-21 进入维护期，24 自 2025-10-28 起是 Active LTS。改它要同步五处，前三处必须同一个大版本：engines.node、.github/workflows/ci.yml 的 node-version、devDependencies 的 @types/node（另见 dependabot.yml 的 ignore）；再加两处面向人的复述——README 的「本地运行」与 docs/开发与维护.md 的「运行时」。",
+  "_engines注释": "运行时版本的唯一事实源：Vercel 用 engines.node 覆盖项目面板里选的版本，写在这里就不必去对一个仓库外、谁也审计不了的设置。选 26 是因为 Node 24 已于 2026-10 进入维护期，26（Lithium）自 2026-10-28 起是 Active LTS。改它要同步五处，前三处必须同一个大版本：engines.node、.github/workflows/ci.yml 的 node-version、devDependencies 的 @types/node（另见 dependabot.yml 的 ignore）；再加两处面向人的复述——README 的「本地运行」与 docs/开发与维护.md 的「运行时」。",
   "engines": {
-    "node": "24.x"
+    "node": "26.x"
   },
   "scripts": {
     "dev": "next dev",
@@ -18,26 +18,27 @@
     "build:data": "node scripts/build.mjs",
     "build:ext": "node scripts/build-ext.mjs",
     "extract:terms": "node scripts/extract-terms.mjs",
+    "eval:llm": "node --import tsx scripts/eval-llm.mjs",
     "shot": "node scripts/shot.mjs",
     "og": "node scripts/og.mjs"
   },
   "dependencies": {
-    "minisearch": "^7.1.2",
-    "next": "16.4.5",
+    "minisearch": "^7.2.0",
+    "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "zod": "^4.6.7",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4",
-    "@types/node": "^24",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "eslint": "^9",
-    "eslint-config-next": "16.4.5",
-    "puppeteer-core": "^25.16.0",
-    "tailwindcss": "^4",
+    "eslint-config-next": "16.4.6",
+    "puppeteer-core": "^25.19.0",
+    "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3"
   }

@@ -30,9 +30,10 @@ export interface Perfume {
   daypartPct: { day: number; night: number };
   accords: Accord[];
   notes: { top: string[]; middle: string[]; base: string[] };
-  notesFlat: string[];
+  /** 仅存未落入 top/middle/base 的平铺补充气味词（无补充时省略以缩减首屏目录体积） */
+  notesFlat?: string[];
   styleTags: string[];
-  popularity: number;
+  popularity?: number;
   people: number;
   lowVotes?: boolean; // 扩展集低票记录（汉字品牌补充放行等）：社区统计仅供参考
   custom?: boolean; // 用户手动记录：无社区数据，按所选香调的典型情况估计

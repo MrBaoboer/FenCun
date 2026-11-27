@@ -2,19 +2,33 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 §7 — see LICENSE.
 
-// 情境感知：服务端代理和风天气（保护 key），带 30 分钟网格缓存，失败优雅降级
+// 情境感知：服务端代理和风天气（支持 Ed25519 JWT 与 API KEY，兼容 v1/v7），带 30 分钟网格缓存，失败优雅降级
 import { NextRequest, NextResponse } from "next/server";
-import { allow, clientKey, withinWeatherBudget } from "@/lib/ratelimit";
+import { allow, clientKey, fromOwnOriginGet, withinWeatherBudget } from "@/lib/ratelimit";
+import { TtlCache } from "@/lib/ttl-cache";
+import {
+  getQWeatherAuthHeaders,
+  isConfigured,
+  parseWeatherResponse,
+  resolveApiVersion,
+  sanitizeHost,
+  weatherRequestSpec,
+  type QWeatherAuthConfig,
+} from "@/lib/qweather";
 
 export const runtime = "nodejs";
 
-const HOST = process.env.QWEATHER_HOST;
-const KEY = process.env.QWEATHER_KEY;
-
-interface CacheEntry<T> {
-  at: number;
-  data: T;
+function authConfig(): QWeatherAuthConfig {
+  return {
+    host: process.env.QWEATHER_HOST,
+    apiKey: process.env.QWEATHER_KEY,
+    projectId: process.env.QWEATHER_PROJECT_ID,
+    credentialId: process.env.QWEATHER_CREDENTIAL_ID,
+    privateKeyPem: process.env.QWEATHER_PRIVATE_KEY,
+    apiVersion: process.env.QWEATHER_API_VERSION,
+  };
 }
+
 interface WeatherResult {
   tempC: number;
   humidity: number;
@@ -29,55 +43,15 @@ interface GeoResult {
   name: string;
 }
 
-// 天气缓存：键只含网格坐标（不含时间桶）。
-// 旧实现的键带 Math.floor(Date.now()/TTL) 时间桶，有两个问题：
-// 1. 旧桶条目永不命中也永不删除，长热实例上是真·内存泄漏；
-// 2. 桶边界处（如第 29 分钟写入）数据 1 分钟后即整体失效，实际 TTL 不稳定。
-// 现在写入记 at，读取时按 now - at > TTL 判过期并删除；写入超上限时先清一遍过期项。
-const weatherCache = new Map<string, CacheEntry<WeatherResult>>();
-const WEATHER_TTL = 30 * 60 * 1000; // 30 分钟，保持原契约
-const WEATHER_CACHE_MAX = 500;
-
-// geo 缓存：城市名 → 坐标/城市名。城市坐标基本不变，TTL 给 24h。
-// 旧实现按城市名进来的请求每次都打上游 /geo/v2/city/lookup，白耗额度。
-const geoCache = new Map<string, CacheEntry<GeoResult>>();
-const GEO_TTL = 24 * 60 * 60 * 1000;
-const GEO_CACHE_MAX = 500;
-// 负缓存：查不到的城市名此前不进任何缓存，于是同一个随机串每次都重打上游。
-// TTL 短得多——城市名查不到多半是真的不存在，但也可能是上游一时抖动，不该记一天。
-const geoMissCache = new Map<string, CacheEntry<true>>();
-const GEO_MISS_TTL = 10 * 60 * 1000;
-
-function cacheGet<T>(map: Map<string, CacheEntry<T>>, key: string, ttl: number): T | undefined {
-  const hit = map.get(key);
-  if (!hit) return undefined;
-  if (Date.now() - hit.at > ttl) {
-    map.delete(key);
-    return undefined;
-  }
-  return hit.data;
-}
-
-function cacheSet<T>(
-  map: Map<string, CacheEntry<T>>,
-  key: string,
-  data: T,
-  ttl: number,
-  max: number
-) {
-  if (map.size >= max) {
-    const now = Date.now();
-    for (const [k, v] of map) {
-      if (now - v.at > ttl) map.delete(k);
-    }
-    // 极端情况下（上限内全是新鲜条目）仍可能超限：按插入序淘汰最旧的，兜底防无限增长
-    if (map.size >= max) {
-      const oldest = map.keys().next().value;
-      if (oldest !== undefined) map.delete(oldest);
-    }
-  }
-  map.set(key, { at: Date.now(), data });
-}
+// 天气 / 地理缓存统一复用 TtlCache（有界 LRU + TTL）：
+// · weatherCache：网格坐标 → 实况天气（30 分钟）
+// · geoCache：城市名 → 坐标/标准名（24 小时）
+// · revGeoCache：网格坐标 → 反查城市名（24 小时，避免每 30 分钟刷天气时重复打 GeoAPI）
+// · geoMissCache：查不到的城市名负缓存（10 分钟，堵住随机串刷上游）
+const weatherCache = new TtlCache<WeatherResult>(30 * 60 * 1000, 500);
+const geoCache = new TtlCache<GeoResult>(24 * 60 * 60 * 1000, 500);
+const revGeoCache = new TtlCache<string>(24 * 60 * 60 * 1000, 500);
+const geoMissCache = new TtlCache<true>(10 * 60 * 1000, 500);
 
 /**
  * 只给**取到了天气**的那条响应加边缘缓存。
@@ -126,13 +100,16 @@ class WeatherBudgetExhausted extends Error {
  * 挪到这里之后，计数器的语义就等于和风控制台里的调用次数。
  */
 async function qweather(path: string, params: Record<string, string>) {
+  const cfg = authConfig();
+  const host = sanitizeHost(cfg.host);
+  const authHeaders = getQWeatherAuthHeaders(cfg);
+  if (!host || !authHeaders) throw new Error("qweather unconfigured");
   if (!withinWeatherBudget()) throw new WeatherBudgetExhausted();
-  const url = new URL(`https://${HOST}${path}`);
+  const url = new URL(`https://${host}${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-  // key 走请求头而非 URL query（和风官方支持 X-QW-Api-Key）：
-  // query 里的 key 会进上游/中间层的访问日志与 Referer 泄露面，请求头不会。
+  // 凭据一律走请求头（优先 Ed25519 JWT Bearer，兼容 X-QW-Api-Key），绝不进 URL query
   const res = await fetch(url, {
-    headers: { "X-QW-Api-Key": KEY ?? "" },
+    headers: authHeaders,
     signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) throw new Error(`qweather ${res.status}`);
@@ -140,12 +117,18 @@ async function qweather(path: string, params: Record<string, string>) {
 }
 
 export async function GET(req: NextRequest) {
+  // 挡住第三方网页借 <img src="/api/context?lon=..."> 递增坐标跨站消耗和风额度
+  if (!fromOwnOriginGet(req)) {
+    return NextResponse.json({ error: "bad_origin" }, { status: 403 });
+  }
+
   const sp = req.nextUrl.searchParams;
   const lon = sp.get("lon");
   const lat = sp.get("lat");
   const city = sp.get("city");
 
-  if (!HOST || !KEY) {
+  const cfg = authConfig();
+  if (!isConfigured(cfg) || !sanitizeHost(cfg.host)) {
     return NextResponse.json({ error: "weather_unconfigured" }, { status: 200 });
   }
   // 限流：单客户端 60 秒最多 20 次（切城市/定位）
@@ -188,10 +171,10 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ error: "bad_city" }, { status: 400 });
       }
       // 查不到的城市名走一条短 TTL 的负缓存，堵住"随机串每次都打上游"这条路
-      if (cacheGet(geoMissCache, city, GEO_MISS_TTL)) {
+      if (geoMissCache.get(city)) {
         return NextResponse.json({ error: "city_not_found" }, { status: 200 });
       }
-      const geoHit = cacheGet(geoCache, city, GEO_TTL);
+      const geoHit = geoCache.get(city);
       if (geoHit) {
         lonNum = geoHit.lon;
         latNum = geoHit.lat;
@@ -200,14 +183,14 @@ export async function GET(req: NextRequest) {
         const geo = await qweather("/geo/v2/city/lookup", { location: city });
         const loc = geo?.location?.[0];
         if (!loc) {
-          cacheSet(geoMissCache, city, true, GEO_MISS_TTL, GEO_CACHE_MAX);
+          geoMissCache.set(city, true);
           return NextResponse.json({ error: "city_not_found" }, { status: 200 });
         }
         lonNum = parseFloat(loc.lon);
         latNum = parseFloat(loc.lat);
         cityName = loc.name;
         if (!Number.isNaN(lonNum) && !Number.isNaN(latNum)) {
-          cacheSet(geoCache, city, { lon: lonNum, lat: latNum, name: cityName }, GEO_TTL, GEO_CACHE_MAX);
+          geoCache.set(city, { lon: lonNum, lat: latNum, name: cityName });
         }
       }
     } else {
@@ -215,43 +198,49 @@ export async function GET(req: NextRequest) {
     }
 
     const ck = gridKey(lonNum, latNum);
-    const cached = cacheGet(weatherCache, ck, WEATHER_TTL);
+    const cached = weatherCache.get(ck);
     if (cached) {
       const data = cityName ? { ...cached, city: cityName } : cached;
       return NextResponse.json(data, { headers: EDGE_CACHE });
     }
 
-    // 反查城市名（坐标定位时）
+    // 坐标定位且尚未获知城市名时，先查 24h 网格反查缓存；未命中则与实况天气并行请求，
+    // 消除冷启动串行瀑布（响应耗时减半，且日闸门触顶仍即时向上传播）。
     if (!cityName) {
-      try {
-        const geo = await qweather("/geo/v2/city/lookup", { location: `${lonNum},${latNum}` });
-        cityName = geo?.location?.[0]?.name ?? "你所在的位置";
-      } catch (e) {
-        // 闸门触顶要往上抛：这是"今天不再打和风了"，不是"这一次反查失败了"。
-        // 吞掉它会让紧接着的取实况再撞一次同样的墙，白白多走一遍。
-        if (e instanceof WeatherBudgetExhausted) throw e;
-        cityName = "你所在的位置";
-      }
+      cityName = revGeoCache.get(ck) ?? "";
     }
+    const apiVer = resolveApiVersion(cfg);
+    const spec = weatherRequestSpec(apiVer, lonNum, latNum);
+    const weatherPromise = qweather(spec.path, spec.params);
+    const cityPromise = cityName
+      ? Promise.resolve(cityName)
+      : qweather("/geo/v2/city/lookup", { location: `${lonNum},${latNum}` })
+          .then((geo) => {
+            const name = geo?.location?.[0]?.name;
+            if (typeof name === "string" && name) {
+              revGeoCache.set(ck, name);
+              return name;
+            }
+            return "你所在的位置";
+          })
+          .catch((e) => {
+            if (e instanceof WeatherBudgetExhausted) throw e;
+            return "你所在的位置";
+          });
 
-    const w = await qweather("/v7/weather/now", { location: `${lonNum},${latNum}` });
-    if (w?.code !== "200" || !w?.now) {
+    const [w, resolvedCity] = await Promise.all([weatherPromise, cityPromise]);
+    const parsed = parseWeatherResponse(w, apiVer);
+    if (!parsed) {
       return NextResponse.json({ error: "weather_failed" }, { status: 200 });
     }
-    const tempC = parseFloat(w.now.temp);
-    if (Number.isNaN(tempC)) {
-      return NextResponse.json({ error: "weather_failed" }, { status: 200 });
-    }
-    const humidity = parseFloat(w.now.humidity);
-    const windSpeed = parseFloat(w.now.windSpeed);
     const data: WeatherResult = {
-      tempC,
-      humidity: Number.isNaN(humidity) ? 50 : humidity,
-      windSpeed: Number.isNaN(windSpeed) ? 0 : windSpeed,
-      text: w.now.text || "—",
-      city: cityName,
+      tempC: parsed.tempC,
+      humidity: parsed.humidity,
+      windSpeed: parsed.windSpeed,
+      text: parsed.text,
+      city: resolvedCity,
     };
-    cacheSet(weatherCache, ck, data, WEATHER_TTL, WEATHER_CACHE_MAX);
+    weatherCache.set(ck, data);
     return NextResponse.json(data, { headers: EDGE_CACHE });
   } catch (e) {
     // 闸门触顶不是"上游出错"，不该按 error 级别刷日志——它是预期内的自我保护

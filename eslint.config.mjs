@@ -24,12 +24,11 @@ const eslintConfig = defineConfig([
     ".scratch/**",
   ]),
   {
-    // eslint-plugin-react-hooks v6 随 React Compiler 引入的两条严格规则。本项目未启用
-    // React Compiler，这两条会对「事件处理器里的 Date.now」「挂载时同步 setState 以规避水合不匹配」
-    // 等有意为之的模式误报。降为 warn：问题仍可见、可逐步整改，但不阻断 CI（lint 保持通过）。
+    // 全仓已实现 react-hooks/set-state-in-effect 与 react-hooks/purity 零违例，
+    // 升回 error 以在 CI 里永久守住渲染纯度与无级联重渲染基线。
     rules: {
-      "react-hooks/set-state-in-effect": "warn",
-      "react-hooks/purity": "warn",
+      "react-hooks/set-state-in-effect": "error",
+      "react-hooks/purity": "error",
     },
   },
 ]);

@@ -3,13 +3,14 @@
 // Additional terms under AGPL-3.0 §7 — see LICENSE.
 
 "use client";
+import { memo } from "react";
 import { Eyebrow } from "@/components/ui";
 import { SILLAGE_WORD, nameParts } from "@/lib/format";
 import { altDiffLabel } from "@/lib/journal";
 import type { ScoredPick, Perfume } from "@/lib/types";
 
 // base = 当前展示的那瓶：备选不该只是名字的罗列，一句话说清「它和这瓶差在哪」，换瓶才是有信息量的选择
-export function AltList({
+export const AltList = memo(function AltList({
   alts,
   base,
   onPick,
@@ -54,4 +55,4 @@ export function AltList({
       </div>
     </div>
   );
-}
+});

@@ -6,15 +6,24 @@
 // 这是氛寸的差异化：真正理解"去前任婚礼""第一次见投资人"的语义，而非硬套标签
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { allow, clientKey, withinDailyBudget, fromOwnPage } from "@/lib/ratelimit";
+import { allow, clientKey, withinDailyBudget, fromOwnPage, readBoundedJson } from "@/lib/ratelimit";
 import { classifyFetchError, describeChoice, logDegrade, readUpstreamError } from "@/lib/llmlog";
 import { carriesNumber } from "@/lib/numguard";
+import { TtlCache } from "@/lib/ttl-cache";
 
 export const runtime = "nodejs";
 
 const KEY = process.env.DEEPSEEK_API_KEY;
 const BASE = process.env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com";
 const MODEL = process.env.DEEPSEEK_MODEL ?? "deepseek-v4-flash";
+
+// 进程内意图缓存：常见短语（如「第一次见投资人」「去前任婚礼」）30 分钟内直接复用，
+// 零延迟且省 DeepSeek 额度；仅缓存 LLM 校验通过的合法结构，启发式降级不入缓存。
+const intentCache = new TtlCache<Record<string, unknown>>(30 * 60 * 1000, 300);
+
+function intentKey(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, " ").trim();
+}
 
 // 导出是为了可测：riskNote 的「带数字整条丢掉」是反伪精确的源头闸门，
 // 它必须有东西守着——纯 schema、零副作用，导出不改变任何运行时行为。
@@ -80,19 +89,20 @@ export function heuristic(text: string) {
   let label = text.length <= 12 ? text : text.slice(0, 11) + "…";
   // 有没有真的读懂：任何一条规则命中才算。全都没中时不许拿原话回显冒充理解（见下方 matched）
   let hit = true;
-  if (has("婚礼", "婚宴", "喜宴")) { occasion = "formal"; formality = 0.75; avoid.push("too_strong", "too_sweet"); meal = true; duration = 4; label = "婚礼·得体克制"; }
-  else if (has("投资人", "面试", "客户", "领导", "见家长", "正式", "商务", "会议")) { occasion = "formal"; formality = 0.8; avoid.push("too_strong"); duration = 2; label = "正式场合·稳重不抢戏"; }
-  else if (has("约会", "暧昧", "看展", "看电影", "对象", "心动")) { occasion = "date"; formality = 0.3; intimacy = "close"; duration = 4; label = "约会·近距离"; }
-  else if (has("聚会", "派对", "生日", "朋友", "局", "夜店", "酒吧")) { occasion = "social"; duration = 4; label = "聚会·自在"; }
-  else if (has("运动", "健身", "跑步", "球")) { occasion = "sport"; formality = 0.1; duration = 2; label = "运动·清爽"; }
+  if (has("葬礼", "告别仪式", "追悼", "扫墓", "祭拜")) { occasion = "formal"; formality = 0.9; avoid.push("too_strong", "too_sweet"); duration = 2; label = "庄重场合·极简克制"; }
+  else if (has("婚礼", "婚宴", "喜宴")) { occasion = "formal"; formality = 0.75; avoid.push("too_strong", "too_sweet"); meal = true; duration = 4; label = "婚礼·得体克制"; }
+  else if (has("投资人", "面试", "客户", "领导", "见家长", "见父母", "正式", "商务", "会议", "汇报", "答辩", "签约", "pitch", "1on1")) { occasion = "formal"; formality = 0.8; avoid.push("too_strong"); duration = 2; label = "正式场合·稳重不抢戏"; }
+  else if (has("约会", "暧昧", "看展", "看电影", "对象", "心动", "相亲")) { occasion = "date"; formality = 0.3; intimacy = "close"; duration = 4; label = "约会·近距离"; }
+  else if (has("聚会", "派对", "生日", "朋友", "局", "夜店", "酒吧", "聚餐")) { occasion = "social"; duration = 4; label = "聚会·自在"; }
+  else if (has("运动", "健身", "跑步", "球", "gym", "瑜伽", "普拉提", "骑行", "爬山")) { occasion = "sport"; formality = 0.1; duration = 2; label = "运动·清爽"; }
   else if (has("居家", "在家", "睡前", "休息")) { occasion = "home"; formality = 0.1; label = "居家·放松"; }
   else if (has("通勤", "上班", "地铁", "工作")) { occasion = "commute"; formality = 0.5; duration = 9; label = "通勤·清爽得体"; }
   else hit = false;
   // 横切信号（与场合正交）：关系张力、饭桌、无香场合
-  const tension = has("前任", "前女友", "前男友", "谈判", "对手") ? ("high" as const) : undefined;
-  if (meal === undefined && has("吃", "饭", "餐厅", "火锅", "日料", "酒局", "宴")) meal = true;
+  const tension = has("前任", "前女友", "前男友", "谈判", "对手", "葬礼", "追悼") ? ("high" as const) : undefined;
+  if (meal === undefined && has("吃", "饭", "餐厅", "火锅", "日料", "酒局", "宴", "omakase", "烤肉", "私房菜", "聚餐", "请客")) meal = true;
   // 无香场合必须在启发式里也兜住：这条规则的价值恰恰在 LLM 不可用时也不能失效
-  const fragranceFree = has("医院", "看病", "就医", "门诊", "诊所", "探病", "住院", "病房", "体检", "陪诊", "化疗", "产检", "月子");
+  const fragranceFree = has("医院", "看病", "就医", "门诊", "诊所", "探病", "住院", "病房", "体检", "陪诊", "化疗", "产检", "月子", "急诊", "手术", "牙科", "儿科");
   if (fragranceFree) {
     occasion = "casual";
     label = "就医探病·今天不用香";
@@ -131,22 +141,23 @@ export async function POST(req: NextRequest) {
   // 来源校验排在最前（见 ratelimit.ts:fromOwnPage）：跨源请求不该被服务，
   // 也不该像限流那样退回启发式——那是给我们自己的用户的兜底。
   if (!fromOwnPage(req)) return NextResponse.json({ error: "bad_origin" }, { status: 403 });
-  // 与 explain 同理：限流挡的是「打不打 DeepSeek」，挡不住「读不读这个 body」。
-  // 这条路由只收一个 ≤120 字的 text，1KB 之外一律不读。
-  const len = Number(req.headers.get("content-length") ?? 0);
-  if (Number.isFinite(len) && len > 1024) {
-    return NextResponse.json({ error: "too_large" }, { status: 413 });
+  // 与 explain 同理：受限字节流读体，既按 Content-Length 早退也堵住 chunked 绕过。
+  const body = await readBoundedJson(req, 1024);
+  if (!body.ok) {
+    return NextResponse.json(
+      { error: body.status === 413 ? "too_large" : "bad_input" },
+      { status: body.status }
+    );
   }
-  let text = "";
-  try {
-    text = (((await req.json()) as { text?: string })?.text ?? "").trim();
-  } catch {
-    return NextResponse.json({ error: "bad_input" }, { status: 400 });
-  }
+  const rawField = (body.data as { text?: unknown } | null)?.text;
+  let text = typeof rawField === "string" ? rawField.trim() : "";
   if (!text) return NextResponse.json({ error: "empty" }, { status: 400 });
   if (text.length > 120) text = text.slice(0, 120); // 输入上限：防超长/成本/注入面
 
   const fallback = { ...heuristic(text), source: "heuristic" as const };
+  const ck = intentKey(text);
+  const cached = intentCache.get(ck);
+  if (cached) return NextResponse.json(cached);
   // 无 key 或被限流 → 关键词启发式（不打 DeepSeek），仍能给出可用结构。
   // 与 explain 同理，三条拆开只为把原因记准；求值顺序与短路语义逐字保留
   //（allow() 与 withinDailyBudget() 都会消费计数，换位置就改了口径）。
@@ -245,7 +256,9 @@ export async function POST(req: NextRequest) {
     }
     const merged = unionFragranceFree(parsed.data, fallback);
     // label 与提示口径对齐（≤12 字），与启发式兜底一致，防超长撑版
-    return NextResponse.json({ ...parsed.data, ...merged, label: merged.label.slice(0, 12), source: "deepseek" });
+    const out = { ...parsed.data, ...merged, label: merged.label.slice(0, 12), source: "deepseek" as const };
+    intentCache.set(ck, out);
+    return NextResponse.json(out);
   } catch (e) {
     logDegrade("parse-intent", classifyFetchError(e), Date.now() - startedAt);
     return NextResponse.json(fallback);

@@ -3,7 +3,7 @@
 // Additional terms under AGPL-3.0 §7 — see LICENSE.
 
 "use client";
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useApp } from "@/components/AppProvider";
 import { Eyebrow } from "@/components/ui";
 import { OccasionChips } from "@/components/today/OccasionChips";
@@ -12,21 +12,20 @@ import { FEEL_ZH, mustyAir } from "@/lib/season";
 import { weatherGreeting } from "@/lib/greeting";
 import type { Context } from "@/lib/types";
 
-// 这一页是静态预渲染的：在渲染期直接读 new Date()，服务端拿到的是**构建时**那一天，
-// 会被烘进 HTML，直到 hydration 才被客户端的真实日期替换——用户每次打开都先闪一下过期日期。
-// 改为挂载后再求值：首帧留空，永远不显示一个错误的日期。
+const subscribeNoop = () => () => {};
+
+// 这一页是静态预渲染的：服务端用 useSyncExternalStore 返回 false（首帧留空，永不烘进过期构建日期），
+// 客户端水合后按 AppProvider 分钟节拍直接派生日期文本，既零水合冲突、又避免 effect 内同步 setState。
 function useDateLabel(tick: number): string {
-  const [label, setLabel] = useState("");
-  useEffect(() => {
-    try {
-      setLabel(
-        new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(new Date())
-      );
-    } catch {
-      setLabel("今天");
-    }
-  }, [tick]); // 跟随 AppProvider 的分钟节拍：长开标签页跨午夜时日期会自己翻页
-  return label;
+  const isClient = useSyncExternalStore(subscribeNoop, () => true, () => false);
+  if (!isClient) return "";
+  try {
+    return new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(
+      new Date(tick)
+    );
+  } catch {
+    return "今天";
+  }
 }
 
 function CityForm({ onDone }: { onDone: () => void }) {

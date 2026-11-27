@@ -26,7 +26,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
       - name: Dependency audit
         # 全树审计 + 逐条具名豁免（清单与理由在 scripts/audit-gate.mjs）。不要退回整棵开发
         # 依赖树的匿名豁免：那样 tsx、puppeteer-core、任意 eslint 插件里新出的 high/critical
@@ -44,7 +44,7 @@ jobs:
         with:
           # 与 package.json 的 engines.node 同一个大版本。那边是 Vercel 实际用的那条
           # （engines.node 覆盖项目面板设置），这里跟着它走，CI 与生产才是同一个运行时。
-          node-version: 24
+          node-version: 26
           cache: npm
       - name: Install
         id: install

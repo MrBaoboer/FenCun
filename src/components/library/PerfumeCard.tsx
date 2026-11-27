@@ -3,7 +3,7 @@
 // Additional terms under AGPL-3.0 §7 — see LICENSE.
 
 "use client";
-import { Eyebrow, AccordBar, useDialogA11y } from "@/components/ui";
+import { Eyebrow, AccordBar, NotesTiers, useDialogA11y } from "@/components/ui";
 import { nameParts, genderLabel, SILLAGE_WORD, durationShort, DISTANCE_LABEL } from "@/lib/format";
 import type { Perfume } from "@/lib/types";
 
@@ -25,27 +25,6 @@ function daypartSummary(p: Perfume): string {
   return "日夜皆宜";
 }
 
-function Tiers({ notes }: { notes: Perfume["notes"] }) {
-  const rows: [string, string[]][] = [
-    ["前调", notes.top],
-    ["中调", notes.middle],
-    ["后调", notes.base],
-  ];
-  const shown = rows.filter(([, a]) => a.length > 0);
-  if (!shown.length) return null;
-  return (
-    <div className="flex flex-col gap-2">
-      <Eyebrow className="eyebrow-mute">前中后调</Eyebrow>
-      {shown.map(([label, a]) => (
-        <div key={label} className="flex gap-3 text-[0.85rem]">
-          <span className="serif w-9 shrink-0 text-ink-faint">{label}</span>
-          <span className="serif text-ink-soft">{a.join("、")}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex flex-col items-center gap-1.5 text-center">
@@ -58,7 +37,15 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-export function PerfumeCard({ p, onClose }: { p: Perfume | null; onClose: () => void }) {
+export function PerfumeCard({
+  p,
+  onClose,
+  onWearToday,
+}: {
+  p: Perfume | null;
+  onClose: () => void;
+  onWearToday?: (id: number) => void;
+}) {
   const panelRef = useDialogA11y(!!p, onClose);
   if (!p) return null;
   const np = nameParts(p);
@@ -117,7 +104,7 @@ export function PerfumeCard({ p, onClose }: { p: Perfume | null; onClose: () => 
         </div>
 
         <div className="mt-5">
-          <Tiers notes={p.notes} />
+          <NotesTiers notes={p.notes} />
         </div>
 
         {/* 归因随「这一档背后有没有票」变。手动记的那瓶是用户自己勾的档，
@@ -132,6 +119,16 @@ export function PerfumeCard({ p, onClose }: { p: Perfume | null; onClose: () => 
               : "来自社区投票"}
           。
         </p>
+
+        {onWearToday && (
+          <button
+            type="button"
+            onClick={() => onWearToday(p.id)}
+            className="btn-primary mt-5 w-full py-2.5 text-[0.88rem]"
+          >
+            今天就喷它 · 看分寸建议
+          </button>
+        )}
       </div>
     </div>
   );

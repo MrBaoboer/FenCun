@@ -19,7 +19,7 @@ import {
   DOMINANT,
 } from "./scoring";
 import { computeUsage, computeRisks } from "./usage";
-import { buildPick, recommend, freshness, swapPenalty, dayFloor, aggregateBias } from "./recommend";
+import { buildPick, recommend, freshness, swapPenalty, dayFloor, aggregateBias, alternativesFor, STRENGTH_BIAS_THRESHOLD } from "./recommend";
 import { feelFromWeather, mustyAir } from "./season";
 import { extractDigits, findInventedNumbers } from "./numguard";
 import type { Perfume, Context, Feedback } from "./types";
@@ -1315,4 +1315,67 @@ test("拿不到天气时，一个天气断言都不许说——裁决也要跟�
     assert.deepEqual(claims.slice(0, 3), [], `降级 ${season} 说了天气断言（共 ${claims.length} 款）`);
     assert.deepEqual(mute.slice(0, 3), [], `降级 ${season} 判了却说不出为什么（共 ${mute.length} 款）`);
   }
+});
+
+test("单次反馈次日即兑现：「太冲了 / 淡了点」不能隔 1 天就衰减到门槛以下", () => {
+  // 此前单次权重 0.4 与门槛 0.4 重合，只要 now > f.at（哪怕 1 秒后），0.4 × 0.9^months < 0.4，
+  // 导致 FeedbackBar 承诺的「下次少喷半下 / 多喷一点」次日完全不生效。
+  const DAY = 24 * 3600 * 1000;
+  const t0 = Date.UTC(2026, 5, 1, 8, 0, 0);
+  const p = mk({ sillage: 2.0, sillageTier: 2 });
+  const ctx = C({ occasion: "casual", feel: "mild", tempC: 20 });
+  const baseHi = computeUsage(p, ctx).sprays[1];
+
+  const oneStrong = [fb({ rating: "too_strong", at: t0 })];
+  const oneWeak = [fb({ rating: "too_weak", at: t0 })];
+
+  // 次日与 30 天后都必须跨过门槛并真正改变喷量
+  for (const days of [1, 30]) {
+    const now = t0 + days * DAY;
+    const bStrong = aggregateBias(oneStrong, now).get(1)!;
+    const bWeak = aggregateBias(oneWeak, now).get(1)!;
+    assert.ok(bStrong.perceivedStrength >= STRENGTH_BIAS_THRESHOLD, `太冲了隔 ${days} 天就失效了`);
+    assert.ok(bWeak.perceivedStrength <= -STRENGTH_BIAS_THRESHOLD, `淡了点隔 ${days} 天就失效了`);
+    assert.ok(computeUsage(p, ctx, bStrong).sprays[1] < baseHi, `太冲了隔 ${days} 天未减量`);
+    assert.ok(computeUsage(p, ctx, bWeak).sprays[1] > baseHi, `淡了点隔 ${days} 天未增量`);
+  }
+
+  // 约三个月后单次偏置自然衰减回门槛之下（口味会变，不永久锁死）
+  const bStale = aggregateBias(oneStrong, t0 + 90 * DAY).get(1)!;
+  assert.ok(bStale.perceivedStrength < STRENGTH_BIAS_THRESHOLD, "单次偏置 90 天后应自然回落");
+});
+
+test("aggregateBias：乱序导入的反馈仍按时间顺序折叠（最新成功配置胜出、后来刚好抵消早期不搭）", () => {
+  const DAY = 24 * 3600 * 1000;
+  const now = Date.UTC(2026, 6, 10, 8, 0, 0);
+  const olderMismatch = fb({ rating: "scene_mismatch", at: now - 20 * DAY, context: { ...C({ occasion: "work", tempC: 20 }), season: "summer", daypart: "day" } });
+  const olderOk = fb({ rating: "perfect", at: now - 15 * DAY, sprays: [4, 4], context: { ...C({ occasion: "work", tempC: 20 }), season: "summer", daypart: "day" } });
+  const newerOk = fb({ rating: "perfect", at: now - 2 * DAY, sprays: [2, 2], context: { ...C({ occasion: "work", tempC: 20 }), season: "summer", daypart: "day" } });
+
+  // 故意倒序传入（模拟手改或旧版本乱序导出文件）
+  const outOfOrder = aggregateBias([newerOk, olderOk, olderMismatch], now).get(1)!;
+  const inOrder = aggregateBias([olderMismatch, olderOk, newerOk], now).get(1)!;
+  assert.deepEqual(outOfOrder, inOrder, "乱序与正序折叠结果必须完全一致");
+  assert.equal(outOfOrder.successConfigs?.[0]?.sprays, 2, "同情境应保留时间最新的一条成功配置");
+  assert.equal(outOfOrder.sceneMismatch, undefined, "较晚的「刚好」应抵消较早的「不合场合」");
+});
+
+test("alternativesFor：手动换瓶后备选仍须过 avoid 滤网，不许混进「今天不建议」", () => {
+  const freshA = mk({ id: 1, name: "A", brand: "B1", accords: acc([["citrus", 100]]), seasonPct: { winter: 0.1, spring: 0.3, summer: 0.5, autumn: 0.1 } });
+  const freshB = mk({ id: 2, name: "B", brand: "B2", accords: acc([["green", 100]]), seasonPct: { winter: 0.1, spring: 0.3, summer: 0.5, autumn: 0.1 } });
+  const winterAvoid = mk({
+    id: 3,
+    name: "W",
+    brand: "B3",
+    accords: acc([["vanilla", 100], ["sweet", 90]]),
+    seasonPct: { winter: 0.65, spring: 0.1, summer: 0.05, autumn: 0.2 },
+    people: 20000,
+  });
+  const ctx = C({ occasion: "commute", season: "summer", feel: "hot_dry", tempC: 31 });
+  const rec = recommend([freshA, freshB, winterAvoid], ctx, undefined, { now: Date.UTC(2026, 6, 15) });
+  assert.equal(rec.allAvoid, false);
+  const pickedOther = rec.ranked.find((r) => r.verdict !== "avoid" && r.perfume.id !== rec.primary?.perfume.id)!;
+  const alts = alternativesFor(rec, pickedOther, true);
+  assert.ok(alts.every((a) => a.verdict !== "avoid"), `换瓶后备选混入了 avoid：${alts.map((a) => `${a.perfume.name}:${a.verdict}`).join(", ")}`);
+  assert.ok(alts.some((a) => a.perfume.id === rec.primary?.perfume.id), "被顶掉的自动首选应纳回备选首位");
 });

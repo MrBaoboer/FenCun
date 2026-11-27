@@ -65,15 +65,17 @@ interface DemoScript {
   /**
    * 反馈序列——产品唯一的真壁垒，演示态必须让它可见地在起作用。
    * 每条都必须在 wear 里有同瓶同日的对应条目，否则会出现「没穿却评价了」
-   * （demo.test.ts 有断言守着）。同一瓶要凑够**两次**「太冲了」：
-   * 单次会被时间衰减吃到 0.374，够不着画像页 0.4 的门槛，壁垒就成了隐形的。
-   *
-   * ⚠️ 这张表没有 sprays 字段——而 aggregateBias 沉淀「成功配置」的唯一入口就挂在
-   * `f.sprays` 上，所以演示态**从来没有**产出过成功配置。补它属于另一件事
-   * （会改动画像页、需重拍 profile 截图），按用户决定留到单独一轮；
-   * 但注释先得说真话，否则下一个人会照着它去找一个不存在的东西。
+   * （demo.test.ts 有断言守着）。
+   * 「刚好」条目带上 sprays 快照，让演示态也能沉淀出真实的成功配置（温度档 × 场合 × 喷量），
+   * 在画像页与今日推荐里完整呈现「越用越懂你」的反馈复利。
    */
-  feedback: { daysAgo: number; name: string; occasion: Occasion; rating: Feedback["rating"] }[];
+  feedback: {
+    daysAgo: number;
+    name: string;
+    occasion: Occasion;
+    rating: Feedback["rating"];
+    sprays?: [number, number];
+  }[];
 }
 
 /**
@@ -100,13 +102,13 @@ const WARM_SCRIPT: DemoScript = {
     { daysAgo: 34, name: "Wild Bluebell", occasion: "commute", note: "梅雨初歇翻出来的，同事问了是什么香。" },
   ],
   feedback: [
-    { daysAgo: 15, name: "Tobacco Vanille", occasion: "date", rating: "perfect" },
-    { daysAgo: 25, name: "Tobacco Vanille", occasion: "home", rating: "perfect" },
-    // 黑鸦片两次「太冲了」：画像页会因此写出「有 1 瓶你反馈过偏冲」，下次推它时喷量收一档。
+    { daysAgo: 15, name: "Tobacco Vanille", occasion: "date", rating: "perfect", sprays: [1, 2] },
+    { daysAgo: 25, name: "Tobacco Vanille", occasion: "home", rating: "perfect", sprays: [2, 2] },
+    // 黑鸦片两次「太冲了」：画像页会明确点名它偏冲，下次推它时喷量收档。
     { daysAgo: 19, name: "Black Opium", occasion: "social", rating: "too_strong" },
     { daysAgo: 5, name: "Black Opium", occasion: "date", rating: "too_strong" },
-    { daysAgo: 8, name: "Sauvage", occasion: "formal", rating: "perfect" },
-    { daysAgo: 2, name: "Light Blue", occasion: "commute", rating: "perfect" },
+    { daysAgo: 8, name: "Sauvage", occasion: "formal", rating: "perfect", sprays: [1, 2] },
+    { daysAgo: 2, name: "Light Blue", occasion: "commute", rating: "perfect", sprays: [2, 3] },
   ],
 };
 
@@ -134,13 +136,13 @@ const COOL_SCRIPT: DemoScript = {
     { daysAgo: 34, name: "Wild Bluebell", occasion: "commute", note: "天凉前最后一次用它，同事问了是什么香。" },
   ],
   feedback: [
-    // 烟草香草两次「太冲了」：当季主力最容易喷过头，也是壁垒在秋冬唯一看得见的形态。
+    // 烟草香草两次「太冲了」：当季主力最容易喷过头，也是壁垒在秋冬看得见的形态。
     { daysAgo: 3, name: "Tobacco Vanille", occasion: "date", rating: "too_strong" },
     { daysAgo: 12, name: "Tobacco Vanille", occasion: "home", rating: "too_strong" },
-    { daysAgo: 24, name: "Black Opium", occasion: "date", rating: "perfect" },
-    { daysAgo: 8, name: "Sauvage", occasion: "formal", rating: "perfect" },
-    { daysAgo: 2, name: "Light Blue", occasion: "commute", rating: "perfect" },
-    { daysAgo: 14, name: "Aventus", occasion: "casual", rating: "perfect" },
+    { daysAgo: 24, name: "Black Opium", occasion: "date", rating: "perfect", sprays: [2, 3] },
+    { daysAgo: 8, name: "Sauvage", occasion: "formal", rating: "perfect", sprays: [1, 2] },
+    { daysAgo: 2, name: "Light Blue", occasion: "commute", rating: "perfect", sprays: [2, 3] },
+    { daysAgo: 14, name: "Aventus", occasion: "casual", rating: "perfect", sprays: [2, 3] },
   ],
 };
 
@@ -269,6 +271,7 @@ export function buildDemoState(catalog: Perfume[] | null, now: number): DemoStat
         feel: s.feel,
       },
       rating: f.rating,
+      ...(f.sprays ? { sprays: f.sprays } : {}),
     };
   });
 

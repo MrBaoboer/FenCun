@@ -20,6 +20,12 @@ import {
 // 空间密度与「封闭场合」的定义只有一处：occasion-priors.ts
 
 /**
+ * 个人喷量偏置触发档位调整与画像展示的**唯一门槛**。
+ * usage.ts 与 profile/page.tsx 共用，避免两处各写一个 0.4 后漂移。
+ */
+export const STRENGTH_BIAS_THRESHOLD = 0.4;
+
+/**
  * 高温防护是否生效。**喷量与那句风险文案共用这一条**。
  *
  * 此前两边各吃各的：文案的闸是连续量（weatherFit 的热负荷从 22℃ 起算），
@@ -216,12 +222,12 @@ export function computeUsage(p: Perfume, ctx: Context, bias?: Bias): Usage {
   // 自然语言场景：想贴身则收一档、想被注意到可略增
   if (ctx.intimacy === "close") hi = Math.max(1, hi - 1);
   if (ctx.intimacy === "broadcast") hi = Math.min(hi + 1, 5);
-  // 反馈闭环：你多次觉得"太冲"(perceivedStrength>0)→少喷；"太淡"(<0)→多喷。兑现"下次帮你少喷半下"
+  // 反馈闭环：你觉得"太冲"(perceivedStrength>=0.4)→少喷；"太淡"(<=-0.4)→多喷。兑现"下次帮你少喷半下"
   const ps = bias?.perceivedStrength ?? 0;
-  if (ps >= 0.4) {
+  if (ps >= STRENGTH_BIAS_THRESHOLD) {
     hi = Math.max(1, hi - 1);
     if (ps >= 0.7) lo = Math.max(1, lo - 1);
-  } else if (ps <= -0.4) {
+  } else if (ps <= -STRENGTH_BIAS_THRESHOLD) {
     hi = Math.min(hi + 1, 5);
   }
   // 收口：安全阀压过就一步都不许抬，没压过也最多抬一档；
@@ -235,7 +241,7 @@ export function computeUsage(p: Perfume, ctx: Context, bias?: Bias): Usage {
   if (remembered != null) {
     note =
       hi < remembered
-        ? ps >= 0.4
+        ? ps >= STRENGTH_BIAS_THRESHOLD
           ? "同样的天气和场合，你说过「刚好」。后来你嫌它冲，这次再收一点。"
           : "同样的天气和场合，你说过「刚好」。今天场合更收着，先按更少的量来。"
         : hi > remembered
@@ -302,7 +308,7 @@ export function computeUsage(p: Perfume, ctx: Context, bias?: Bias): Usage {
   if (density === "dense" || density === "closed") distReduce++;
   if (ctx.intimacy === "close") distReduce++;
   if (ctx.avoid?.includes("too_strong")) distReduce++;
-  if (ps >= 0.4) distReduce++;
+  if (ps >= STRENGTH_BIAS_THRESHOLD) distReduce++;
   if (heatGuardOn && (sil >= 3.2 || heavyDominates(p, 50))) distReduce++;
   if (ctx.meal) distReduce++;
   if (ctx.tension === "high") distReduce++;

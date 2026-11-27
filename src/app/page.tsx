@@ -3,7 +3,7 @@
 // Additional terms under AGPL-3.0 §7 — see LICENSE.
 
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore, type AdoptSnapshot } from "@/lib/store";
 import { useApp } from "@/components/AppProvider";
 import {
@@ -13,10 +13,10 @@ import {
   useExplain,
   useNudges,
 } from "@/lib/hooks";
-import { buildPick, aggregateBias } from "@/lib/recommend";
+import { alternativesFor } from "@/lib/recommend";
 import { wearEntryFrom, dateKey } from "@/lib/journal";
 import { nameParts, DISTANCE_LABEL } from "@/lib/format";
-import type { ScoredPick } from "@/lib/types";
+import { UndoToast } from "@/components/ui";
 import { ContextBar } from "@/components/today/ContextBar";
 import { NudgeCard } from "@/components/today/NudgeCard";
 import { RecommendationCard } from "@/components/today/RecommendationCard";
@@ -28,10 +28,12 @@ import { shouldShowCatalogError } from "@/lib/catalog-state";
 
 export default function TodayPage() {
   const ctx = useResolvedContext();
-  const rec = useRecommendation(ctx);
   const lib = useLibraryPerfumes();
-  const feedbacks = useStore((s) => s.feedbacks);
+  const rec = useRecommendation(ctx, lib);
   const userPerfumes = useStore((s) => s.userPerfumes);
+  const wearLog = useStore((s) => s.wearLog);
+  const pickedId = useStore((s) => s.pickedId);
+  const setPickedId = useStore((s) => s.setPickedId);
   const markWorn = useStore((s) => s.markWorn);
   const snapshotAdopt = useStore((s) => s.snapshotAdopt);
   const undoAdopt = useStore((s) => s.undoAdopt);
@@ -41,7 +43,8 @@ export default function TodayPage() {
   const hydrated = useStore((s) => s.hydrated);
   const { catalog, catalogError, retryCatalog, nowMinute } = useApp();
 
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const selectedId = pickedId;
+  const setSelectedId = setPickedId;
   const [sheetOpen, setSheetOpen] = useState(false);
   // 一串快照，不是一张：「想比三瓶用法」正是这条撤销存在的理由，
   // 而连续采纳时只留最后一张，撤销就只回滚最后那一瓶——前两瓶的穿戴计数、
@@ -55,16 +58,16 @@ export default function TodayPage() {
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (undoTimer.current) clearTimeout(undoTimer.current); }, []);
 
-  const bias = useMemo(() => aggregateBias(feedbacks, nowMinute), [feedbacks, nowMinute]);
-
+  // 直接从 rec.ranked 取当前展示瓶（rec.ranked 已按同一份 ctx/bias 为柜内每瓶算过 ScoredPick，
+  // 零重复 aggregateBias 与 buildPick）。
   const activePick = useMemo(() => {
-    if (!ctx) return null;
+    if (!rec) return null;
     if (selectedId != null) {
-      const p = lib.find((x) => x.id === selectedId);
-      if (p) return buildPick(p, ctx, bias.get(p.id));
+      const hit = rec.ranked.find((r) => r.perfume.id === selectedId);
+      if (hit) return hit;
     }
-    return rec?.primary ?? null;
-  }, [selectedId, lib, ctx, rec, bias]);
+    return rec.primary;
+  }, [selectedId, rec]);
 
   const isSelected = !!(
     selectedId != null &&
@@ -73,49 +76,53 @@ export default function TodayPage() {
     activePick.perfume.id !== rec.primary.perfume.id
   );
 
-  // 备选列表随当前展示瓶重算：换瓶后剔除所选瓶自身、并把被顶掉的自动首选纳回，避免"主推A也可以考虑A"、自动首选凭空消失
-  const altsToShow = useMemo<ScoredPick[]>(() => {
-    if (!rec) return [];
-    if (!isSelected || !activePick) return rec.alternatives;
-    const out: ScoredPick[] = [];
-    if (rec.primary && rec.primary.perfume.id !== activePick.perfume.id) out.push(rec.primary);
-    for (const pk of rec.ranked) {
-      if (out.length >= 3) break;
-      if (pk.perfume.id === activePick.perfume.id) continue;
-      if (out.some((o) => o.perfume.id === pk.perfume.id)) continue;
-      out.push(pk);
-    }
-    return out.slice(0, 3);
-  }, [rec, isSelected, activePick]);
+  // 备选列表随当前展示瓶重算，复用 recommend.ts 的 avoid 滤网（换瓶后也不许混进「今天不建议」）
+  const altsToShow = useMemo(
+    () => (rec ? alternativesFor(rec, activePick, isSelected) : []),
+    [rec, isSelected, activePick]
+  );
 
-  // 采纳一瓶（换香/翻出吃灰瓶）→ 记穿戴 + 香历落账 + 打点证伪指标；
+  const todayKey = dateKey(nowMinute);
+  const wornToday = !!(
+    activePick && wearLog.some((e) => e.d === todayKey && e.perfumeId === activePick.perfume.id)
+  );
+
+  const primaryId = rec?.primary?.perfume.id ?? null;
+  // 采纳一瓶（认可主推 / 换香 / 翻出吃灰瓶）→ 记穿戴 + 香历落账 + 打点证伪指标；
   // 把主推换掉同时记一笔"隐式差评"（分数说它行、你说它不行——7 天内两次就让它让位）
-  //
-  // 「选定即采纳」是既定设计（解耦"记录用香"与"留反馈"，修正吃灰误判），不改。
-  // 但两个入口的文案都是浏览语义（「也可以考虑」「从你的香柜里选」），这三笔写入
-  // 此前完全无声、也不可撤销——想比三瓶用法，三瓶就全被记成今天穿过，
-  // 轮换的新鲜度与吃灰的 21 天计时一起重置。所以给一条和香柜移除同款的 8 秒后悔路。
-  const adopt = (id: number, kind: "swap" | "dusty") => {
-    const snap = ctx ? snapshotAdopt(id, dateKey(Date.now())) : null;
-    setSelectedId(id);
-    markWorn(id);
-    const p = lib.find((x) => x.id === id);
-    if (p && ctx) logWear(wearEntryFrom(p, ctx));
-    if (kind === "dusty") recordDustyAdopt();
-    else if (kind === "swap" && rec?.primary && id !== rec.primary.perfume.id)
-      recordSwap(rec.primary.perfume.id);
-    if (snap && p) {
-      setUndoAdoptItem((prev) => ({
-        name: nameParts(p).primary,
-        count: (prev?.count ?? 0) + 1,
-        // 追加而不是覆盖；prevSelectedId 保留这一串开始之前的那个
-        snaps: [...(prev?.snaps ?? []), snap],
-        prevSelectedId: prev?.prevSelectedId ?? selectedId,
-      }));
-      if (undoTimer.current) clearTimeout(undoTimer.current);
-      undoTimer.current = setTimeout(() => setUndoAdoptItem(null), 8000);
-    }
-  };
+  const adopt = useCallback(
+    (id: number, kind: "primary" | "swap" | "dusty") => {
+      const snap = ctx ? snapshotAdopt(id, dateKey(Date.now())) : null;
+      if (kind !== "primary") setSelectedId(id);
+      markWorn(id);
+      const p = lib.find((x) => x.id === id);
+      if (p && ctx) logWear(wearEntryFrom(p, ctx));
+      if (kind === "dusty") recordDustyAdopt();
+      else if (kind === "swap" && primaryId != null && id !== primaryId)
+        recordSwap(primaryId);
+      if (snap && p) {
+        setUndoAdoptItem((prev) => ({
+          name: nameParts(p).primary,
+          count: (prev?.count ?? 0) + 1,
+          // 追加而不是覆盖；prevSelectedId 保留这一串开始之前的那个
+          snaps: [...(prev?.snaps ?? []), snap],
+          prevSelectedId: prev?.prevSelectedId ?? selectedId,
+        }));
+        if (undoTimer.current) clearTimeout(undoTimer.current);
+        undoTimer.current = setTimeout(() => setUndoAdoptItem(null), 8000);
+      }
+    },
+    [ctx, lib, logWear, markWorn, primaryId, recordDustyAdopt, recordSwap, selectedId, setSelectedId, snapshotAdopt]
+  );
+
+  const activeId = activePick?.perfume.id ?? null;
+  const handleAdoptPrimary = useCallback(() => {
+    if (activeId != null) adopt(activeId, "primary");
+  }, [activeId, adopt]);
+  const handleOpenSheet = useCallback(() => setSheetOpen(true), []);
+  const handleCloseSheet = useCallback(() => setSheetOpen(false), []);
+  const handleReset = useCallback(() => setSelectedId(null), [setSelectedId]);
+  const handlePickAlt = useCallback((id: number) => adopt(id, "swap"), [adopt]);
 
   // 换瓶弹层与「也可以考虑」必须给同一瓶报同一个社交距离档。
   // rec.ranked 已经为柜里每一瓶算过 ScoredPick，直接复用，不再多算一遍、也不会算出第二个答案。
@@ -125,7 +132,23 @@ export default function TodayPage() {
   );
 
   const explain = useExplain(activePick, ctx);
-  const nudges = useNudges(ctx, rec);
+  const nudges = useNudges(ctx, rec, lib);
+  // 首屏层级治理：两张钩子同时出现时，预警（翻车风险）优先留在主推上方，
+  // 吃灰提醒下移至主推卡之后，避免移动端「今日之选」整体被顶出首屏折叠线。
+  const weatherNudge = nudges.find((n) => n.kind === "weather") ?? null;
+  const dustyNudge = nudges.find((n) => n.kind === "dusty") ?? null;
+  const topNudge = weatherNudge ?? dustyNudge;
+  const belowNudge = weatherNudge ? dustyNudge : null;
+  const topNudgeKind = topNudge?.kind;
+  const belowNudgeKind = belowNudge?.kind;
+  const handlePickTopNudge = useCallback(
+    (id: number) => adopt(id, topNudgeKind === "dusty" ? "dusty" : "swap"),
+    [adopt, topNudgeKind]
+  );
+  const handlePickBelowNudge = useCallback(
+    (id: number) => adopt(id, belowNudgeKind === "dusty" ? "dusty" : "swap"),
+    [adopt, belowNudgeKind]
+  );
 
   return (
     <div className="flex flex-col gap-5">
@@ -135,28 +158,15 @@ export default function TodayPage() {
       <h1 className="sr-only">今日 · 从你的香柜里挑一瓶</h1>
       <ContextBar ctx={ctx} />
 
-      {hydrated && lib.length > 0 && ctx && nudges.length > 0 && (
-        <div className="flex flex-col gap-3">
-          {nudges.map((n, i) => (
-            <NudgeCard
-              key={i}
-              nudge={n}
-              onPick={(id) => adopt(id, n.kind === "dusty" ? "dusty" : "swap")}
-            />
-          ))}
-        </div>
+      {hydrated && lib.length > 0 && ctx && topNudge && (
+        <NudgeCard nudge={topNudge} onPick={handlePickTopNudge} />
       )}
 
       {!hydrated ? (
         <div className="h-56 animate-pulse bg-sunken/50" />
       ) : shouldShowCatalogError(catalogError, lib.length, userPerfumes.length) ? (
-        // 判据是「**有几瓶因此拿不出来**」，不是「柜里有没有瓶」。
-        // 扩展集与手动记录的香整条存在本机，目录挂了它们照样在——按旧判据，
-        // 一个全部由国货/手动记录组成的香柜会被整块拦在一张"没加载出来"的卡后面，
-        // 而它其实一瓶都不缺。
         <CatalogError count={userPerfumes.length - lib.length} onRetry={retryCatalog} />
       ) : catalog === null && !catalogError ? (
-        // 目录还在加载：继续骨架屏——满柜用户在这个窗口期不该看到"空柜"（那句话对他们是假的）
         <div className="h-56 animate-pulse bg-sunken/50" />
       ) : lib.length === 0 ? (
         <EmptyShelf />
@@ -175,20 +185,28 @@ export default function TodayPage() {
             pick={activePick}
             ctx={ctx}
             isSelected={isSelected}
+            wornToday={wornToday}
             libCount={lib.length}
             explainText={explain.text}
             explainLoading={explain.loading}
             explainSource={explain.source}
-            onChangeBottle={() => setSheetOpen(true)}
-            onReset={() => setSelectedId(null)}
+            onAdoptPrimary={handleAdoptPrimary}
+            onChangeBottle={handleOpenSheet}
+            onReset={handleReset}
             allAvoid={rec?.allAvoid ?? false}
           />
+          {belowNudge && <NudgeCard nudge={belowNudge} onPick={handlePickBelowNudge} />}
           {/* 无香场合建议的是"今天不用"——既不该给备选（换哪瓶都一样不该用），
               也不该问「今天，刚好吗」（今天根本没喷，这个问题不成立） */}
           {activePick.usage.sprays[1] > 0 && (
             <>
-              <AltList alts={altsToShow} base={activePick.perfume} onPick={(id) => adopt(id, "swap")} />
-              <FeedbackBar perfume={activePick.perfume} ctx={ctx} sprays={activePick.usage.sprays} />
+              <AltList alts={altsToShow} base={activePick.perfume} onPick={handlePickAlt} />
+              <FeedbackBar
+                key={activePick.perfume.id}
+                perfume={activePick.perfume}
+                ctx={ctx}
+                sprays={activePick.usage.sprays}
+              />
             </>
           )}
         </>
@@ -205,39 +223,28 @@ export default function TodayPage() {
       </p>
 
       {undoAdoptItem && (
-        <div
-          role="status"
-          className="animate-fade-up fixed inset-x-0 bottom-24 z-40 mx-auto flex w-[min(26rem,calc(100%-2rem))] items-center justify-between gap-3 rounded-card border border-line-strong bg-surface px-4 py-3 shadow-float"
-        >
-          <span className="serif min-w-0 truncate text-[0.85rem] text-ink-soft">
-            {undoAdoptItem.count > 1
+        <UndoToast
+          message={
+            undoAdoptItem.count > 1
               ? `已把「${undoAdoptItem.name}」等 ${undoAdoptItem.count} 瓶记进今天的香历`
-              : `已把「${undoAdoptItem.name}」记进今天的香历`}
-          </span>
-          <button
-            onClick={() => {
-              undoAdopt(undoAdoptItem.snaps);
-              setSelectedId(undoAdoptItem.prevSelectedId);
-              if (undoTimer.current) clearTimeout(undoTimer.current);
-              setUndoAdoptItem(null);
-            }}
-            className="shrink-0 text-[0.85rem] font-semibold text-accent underline-offset-4 hover:underline"
-          >
-            撤销
-          </button>
-        </div>
+              : `已把「${undoAdoptItem.name}」记进今天的香历`
+          }
+          onUndo={() => {
+            undoAdopt(undoAdoptItem.snaps);
+            setSelectedId(undoAdoptItem.prevSelectedId);
+            if (undoTimer.current) clearTimeout(undoTimer.current);
+            setUndoAdoptItem(null);
+          }}
+        />
       )}
 
       <ChangeBottleSheet
         open={sheetOpen}
-        onClose={() => setSheetOpen(false)}
+        onClose={handleCloseSheet}
         perfumes={lib}
         tierById={tierById}
         currentId={activePick?.perfume.id ?? null}
-        onSelect={(id) => {
-          // 从"换一瓶"里选定 = 今天采纳这瓶 → 记一笔用香（解耦"记录用香"与"留反馈"，修正吃灰误判）
-          adopt(id, "swap");
-        }}
+        onSelect={handlePickAlt}
       />
     </div>
   );

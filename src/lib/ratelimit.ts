@@ -117,6 +117,67 @@ export function fromOwnPage(req: Request): boolean {
   return true;
 }
 
+/**
+ * GET 路由的同源防刷闸门（用于 /api/context）：
+ * 第三方网页可用 `<img src="/api/context?lon=...">` 构造递增坐标绕过网格缓存刷光和风额度。
+ * 浏览器会自动写入不可篡改的 `Sec-Fetch-Site: cross-site`；仅在明确跨站时拒绝，
+ * 缺省该头（curl / 健康检查 / 老浏览器）仍放行并由限流与日闸门兜底。
+ */
+export function fromOwnOriginGet(req: Request): boolean {
+  const site = req.headers.get("sec-fetch-site");
+  if (site && site !== "same-origin" && site !== "none") return false;
+  return true;
+}
+
+/**
+ * 受限字节数的 JSON 读取器：既按 Content-Length 早退，也在流式读取时硬控实际字节数，
+ * 彻底封堵 `Transfer-Encoding: chunked` 省略 Content-Length 绕过体积上限的路径。
+ */
+export async function readBoundedJson(
+  req: Request,
+  maxBytes: number
+): Promise<{ ok: true; data: unknown } | { ok: false; status: 400 | 413 }> {
+  const cl = Number(req.headers.get("content-length") ?? 0);
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    return { ok: false, status: 413 };
+  }
+  try {
+    let text = "";
+    if (req.body) {
+      const reader = req.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            return { ok: false, status: 413 };
+          }
+          chunks.push(value);
+        }
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.byteLength;
+      }
+      text = new TextDecoder().decode(merged);
+    } else {
+      text = await req.text();
+      if (new TextEncoder().encode(text).byteLength > maxBytes) {
+        return { ok: false, status: 413 };
+      }
+    }
+    return { ok: true, data: JSON.parse(text) };
+  } catch {
+    return { ok: false, status: 400 };
+  }
+}
+
 // 客户端标识（IP）的信任模型：
 // - Vercel 部署（默认场景）：平台会覆写 x-forwarded-for / x-real-ip / x-vercel-forwarded-for，
 //   客户端伪造的同名请求头会被丢弃，直接读是安全的。

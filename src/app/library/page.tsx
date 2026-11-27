@@ -3,50 +3,72 @@
 // Additional terms under AGPL-3.0 §7 — see LICENSE.
 
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useStore, type RemovedBundle } from "@/lib/store";
 import { useApp } from "@/components/AppProvider";
 import { useLibraryPerfumes, DUSTY_MS } from "@/lib/hooks";
-import { Eyebrow } from "@/components/ui";
-import { nameParts } from "@/lib/format";
+import { Eyebrow, UndoToast } from "@/components/ui";
 import { SearchAdd } from "@/components/library/SearchAdd";
 import { ShelfCard } from "@/components/library/ShelfCard";
 import { PerfumeCard } from "@/components/library/PerfumeCard";
 import { shouldShowCatalogError } from "@/lib/catalog-state";
 
 export default function LibraryPage() {
+  const router = useRouter();
   const lib = useLibraryPerfumes();
   const userPerfumes = useStore((s) => s.userPerfumes);
   const removePerfume = useStore((s) => s.removePerfume);
   const restorePerfume = useStore((s) => s.restorePerfume);
+  const setPickedId = useStore((s) => s.setPickedId);
   const hydrated = useStore((s) => s.hydrated);
-  const { catalog, catalogError, retryCatalog } = useApp();
+  const { catalog, catalogError, retryCatalog, nowMinute } = useApp();
   const [detailId, setDetailId] = useState<number | null>(null);
+  // 手动记录的香水（id < 0）删掉就搜不回来：不用突兀的原生 window.confirm，改用站内同款内联确认态
+  const [confirmCustom, setConfirmCustom] = useState<{ id: number; name: string } | null>(null);
 
-  // 撤销而非二次确认：删除是本机不可逆操作（手动记录的香水删掉就永远找不回来），
-  // 但弹窗拦在每一次删除前太吵。给一条 8 秒的后悔路，既不打断也不至于失手清空。
+  // 撤销而非二次确认：给一条 8 秒的后悔路，既不打断也不至于失手清空。
   const [undoItem, setUndoItem] = useState<{ name: string; bundle: RemovedBundle } | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (undoTimer.current) clearTimeout(undoTimer.current); }, []);
 
-  const handleRemove = (id: number, name: string) => {
-    // 撤销槽只有一个：8 秒内连删两瓶，第二次 setUndoItem 直接覆盖第一次，
-    // 第一瓶的 RemovedBundle 就没有任何持有者了。目录香还能重搜回来（元数据归零），
-    // 手动记的那瓶（负数 id）则是香名、品牌、香调、扩散档一次性永久丢失——
-    // 正是 store.ts 注释自己写的「删掉就再也搜不回来……不给后悔的机会是不可接受的」。
-    // 所以只对这一类拦一次：不可恢复的走确认，其余照旧走 8 秒撤销（弹窗太吵的取舍不变）。
-    if (id < 0 && !window.confirm(`「${name}」删掉就找不回来了。确定移出香柜？`)) return;
-    const bundle = removePerfume(id);
-    if (detailId === id) setDetailId(null);
-    setUndoItem({ name, bundle });
-    if (undoTimer.current) clearTimeout(undoTimer.current);
-    undoTimer.current = setTimeout(() => setUndoItem(null), 8000);
-  };
+  const commitRemove = useCallback(
+    (id: number, name: string) => {
+      const bundle = removePerfume(id);
+      setDetailId((cur) => (cur === id ? null : cur));
+      setConfirmCustom(null);
+      setUndoItem({ name, bundle });
+      if (undoTimer.current) clearTimeout(undoTimer.current);
+      undoTimer.current = setTimeout(() => setUndoItem(null), 8000);
+    },
+    [removePerfume]
+  );
+
+  const handleRemove = useCallback(
+    (id: number, name: string) => {
+      if (id < 0) {
+        setConfirmCustom({ id, name });
+        return;
+      }
+      commitRemove(id, name);
+    },
+    [commitRemove]
+  );
+
+  const handleOpen = useCallback((id: number) => setDetailId(id), []);
+  const handleCloseDetail = useCallback(() => setDetailId(null), []);
+  const handleWearToday = useCallback(
+    (id: number) => {
+      setPickedId(id);
+      setDetailId(null);
+      router.push("/");
+    },
+    [setPickedId, router]
+  );
   const wornMap = useMemo(
     () => new Map(userPerfumes.map((u) => [u.perfumeId, u])),
     [userPerfumes]
   );
-  const now = Date.now();
 
   return (
     <div className="flex flex-col gap-6">
@@ -65,6 +87,33 @@ export default function LibraryPage() {
       </header>
 
       <SearchAdd />
+
+      {confirmCustom && (
+        <div
+          role="alert"
+          className="animate-fade-in rounded-card border border-warn/40 bg-warn-wash px-4 py-3.5"
+        >
+          <p className="serif text-[0.88rem] leading-relaxed text-ink">
+            「{confirmCustom.name}」是手动记的，移出后如果错过撤销就找不回来了。确定移出香柜？
+          </p>
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => commitRemove(confirmCustom.id, confirmCustom.name)}
+              className="btn-primary flex-1 py-2 text-[0.82rem]"
+            >
+              确认移出
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmCustom(null)}
+              className="btn-ghost flex-1 py-2 text-[0.82rem]"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
 
       {!hydrated ? (
         <div className="grid grid-cols-2 gap-3">
@@ -103,43 +152,38 @@ export default function LibraryPage() {
             const u = wornMap.get(p.id);
             const dusty = u
               ? u.lastWornAt
-                ? now - u.lastWornAt > DUSTY_MS
-                : now - u.addedAt > DUSTY_MS
+                ? nowMinute - u.lastWornAt > DUSTY_MS
+                : nowMinute - u.addedAt > DUSTY_MS
               : false;
             return (
               <ShelfCard
                 key={p.id}
                 p={p}
                 dusty={dusty}
-                onRemove={() => handleRemove(p.id, nameParts(p).primary)}
-                onOpen={() => setDetailId(p.id)}
+                wornCount={u?.wornCount ?? 0}
+                onRemove={handleRemove}
+                onOpen={handleOpen}
               />
             );
           })}
         </div>
       )}
 
-      <PerfumeCard p={lib.find((x) => x.id === detailId) ?? null} onClose={() => setDetailId(null)} />
+      <PerfumeCard
+        p={lib.find((x) => x.id === detailId) ?? null}
+        onClose={handleCloseDetail}
+        onWearToday={handleWearToday}
+      />
 
       {undoItem && (
-        <div
-          role="status"
-          className="animate-fade-up fixed inset-x-0 bottom-24 z-40 mx-auto flex w-[min(26rem,calc(100%-2rem))] items-center justify-between gap-3 rounded-card border border-line-strong bg-surface px-4 py-3 shadow-float"
-        >
-          <span className="serif min-w-0 truncate text-[0.85rem] text-ink-soft">
-            已把「{undoItem.name}」移出香柜
-          </span>
-          <button
-            onClick={() => {
-              restorePerfume(undoItem.bundle);
-              if (undoTimer.current) clearTimeout(undoTimer.current);
-              setUndoItem(null);
-            }}
-            className="shrink-0 text-[0.85rem] font-semibold text-accent underline-offset-4 hover:underline"
-          >
-            撤销
-          </button>
-        </div>
+        <UndoToast
+          message={`已把「${undoItem.name}」移出香柜`}
+          onUndo={() => {
+            restorePerfume(undoItem.bundle);
+            if (undoTimer.current) clearTimeout(undoTimer.current);
+            setUndoItem(null);
+          }}
+        />
       )}
     </div>
   );
