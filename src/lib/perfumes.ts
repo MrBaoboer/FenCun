@@ -38,12 +38,7 @@ export function buildSearch(perfumes: Perfume[]): MiniSearch<Perfume> {
       ...p,
       nameZh: p.nameZh ?? "",
       aliasText: (p.aliases ?? []).join(" "),
-      notesText: [
-        ...(p.notes?.top ?? []),
-        ...(p.notes?.middle ?? []),
-        ...(p.notes?.base ?? []),
-        ...(p.notesFlat ?? []),
-      ].join(" "),
+      notesText: p.notesFlat.join(" "),
     })) as unknown as Perfume[]
   );
   searchCache = ms;

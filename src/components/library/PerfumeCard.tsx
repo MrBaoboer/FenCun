@@ -37,15 +37,7 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-export function PerfumeCard({
-  p,
-  onClose,
-  onWearToday,
-}: {
-  p: Perfume | null;
-  onClose: () => void;
-  onWearToday?: (id: number) => void;
-}) {
+export function PerfumeCard({ p, onClose }: { p: Perfume | null; onClose: () => void }) {
   const panelRef = useDialogA11y(!!p, onClose);
   if (!p) return null;
   const np = nameParts(p);
@@ -119,16 +111,6 @@ export function PerfumeCard({
               : "来自社区投票"}
           。
         </p>
-
-        {onWearToday && (
-          <button
-            type="button"
-            onClick={() => onWearToday(p.id)}
-            className="btn-primary mt-5 w-full py-2.5 text-[0.88rem]"
-          >
-            今天就喷它 · 看分寸建议
-          </button>
-        )}
       </div>
     </div>
   );

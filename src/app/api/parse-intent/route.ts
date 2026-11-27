@@ -9,21 +9,12 @@ import { z } from "zod";
 import { allow, clientKey, withinDailyBudget, fromOwnPage, readBoundedJson } from "@/lib/ratelimit";
 import { classifyFetchError, describeChoice, logDegrade, readUpstreamError } from "@/lib/llmlog";
 import { carriesNumber } from "@/lib/numguard";
-import { TtlCache } from "@/lib/ttl-cache";
 
 export const runtime = "nodejs";
 
 const KEY = process.env.DEEPSEEK_API_KEY;
 const BASE = process.env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com";
 const MODEL = process.env.DEEPSEEK_MODEL ?? "deepseek-v4-flash";
-
-// 进程内意图缓存：常见短语（如「第一次见投资人」「去前任婚礼」）30 分钟内直接复用，
-// 零延迟且省 DeepSeek 额度；仅缓存 LLM 校验通过的合法结构，启发式降级不入缓存。
-const intentCache = new TtlCache<Record<string, unknown>>(30 * 60 * 1000, 300);
-
-function intentKey(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, " ").trim();
-}
 
 // 导出是为了可测：riskNote 的「带数字整条丢掉」是反伪精确的源头闸门，
 // 它必须有东西守着——纯 schema、零副作用，导出不改变任何运行时行为。
@@ -155,9 +146,6 @@ export async function POST(req: NextRequest) {
   if (text.length > 120) text = text.slice(0, 120); // 输入上限：防超长/成本/注入面
 
   const fallback = { ...heuristic(text), source: "heuristic" as const };
-  const ck = intentKey(text);
-  const cached = intentCache.get(ck);
-  if (cached) return NextResponse.json(cached);
   // 无 key 或被限流 → 关键词启发式（不打 DeepSeek），仍能给出可用结构。
   // 与 explain 同理，三条拆开只为把原因记准；求值顺序与短路语义逐字保留
   //（allow() 与 withinDailyBudget() 都会消费计数，换位置就改了口径）。
@@ -256,9 +244,7 @@ export async function POST(req: NextRequest) {
     }
     const merged = unionFragranceFree(parsed.data, fallback);
     // label 与提示口径对齐（≤12 字），与启发式兜底一致，防超长撑版
-    const out = { ...parsed.data, ...merged, label: merged.label.slice(0, 12), source: "deepseek" as const };
-    intentCache.set(ck, out);
-    return NextResponse.json(out);
+    return NextResponse.json({ ...parsed.data, ...merged, label: merged.label.slice(0, 12), source: "deepseek" });
   } catch (e) {
     logDegrade("parse-intent", classifyFetchError(e), Date.now() - startedAt);
     return NextResponse.json(fallback);

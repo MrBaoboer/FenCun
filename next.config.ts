@@ -25,20 +25,12 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
           {
             key: "Content-Security-Policy",
-            // script-src 仍待动态 nonce 方案（见顶部说明），但 connect/img/font/style/worker/manifest
-            // 与内联脚本无关，全部零误伤收紧，进一步压缩数据外泄面。
-            value:
-              "base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; worker-src 'self'; manifest-src 'self'",
+            value: "base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'",
           },
           // 产品依赖浏览器定位（navigator.geolocation），geolocation 必须允许 self，
           // 不能一刀切 geolocation=()。
           { key: "Permissions-Policy", value: "geolocation=(self)" },
         ],
-      },
-      {
-        // Service Worker 脚本不缓存陈旧版本，保证离线策略更新及时落地
-        source: "/sw.js",
-        headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }],
       },
       {
         // public/data 下的 JSON 会随构建更新且路径不带版本号，不能 immutable；

@@ -98,8 +98,6 @@ interface State {
   // 证伪指标（本机埋点）：换香率与吃灰采纳率的原始计数——用来验证需求是否真实发生
   swapCount: number;
   dustyAdoptCount: number;
-  // 跨页临时指定的「今天想看这瓶」（如香柜详情卡点「今天就喷它」跳转今日页），不落盘
-  pickedId: number | null;
 
   addPerfume: (id: number) => void;
   addExtPerfume: (p: Perfume) => void;
@@ -107,7 +105,6 @@ interface State {
   removePerfume: (id: number) => RemovedBundle;
   restorePerfume: (b: RemovedBundle) => void;
   markWorn: (id: number) => void;
-  setPickedId: (id: number | null) => void;
   /** 采纳前留一份现场（见 AdoptSnapshot），交给 UI 拿去做 8 秒撤销 */
   snapshotAdopt: (id: number, day: string) => AdoptSnapshot;
   /** 把 snapshotAdopt 那一刻的现场原样放回。传一串则整串回滚到**第一张**之前 */
@@ -351,8 +348,6 @@ export const useStore = create<State>()(
       demoDismissed: false,
       swapCount: 0,
       dustyAdoptCount: 0,
-      pickedId: null,
-      setPickedId: (id) => set({ pickedId: id }),
 
       addPerfume: (id) =>
         set((s) => {

@@ -28,12 +28,9 @@ import { shouldShowCatalogError } from "@/lib/catalog-state";
 
 export default function TodayPage() {
   const ctx = useResolvedContext();
+  const rec = useRecommendation(ctx);
   const lib = useLibraryPerfumes();
-  const rec = useRecommendation(ctx, lib);
   const userPerfumes = useStore((s) => s.userPerfumes);
-  const wearLog = useStore((s) => s.wearLog);
-  const pickedId = useStore((s) => s.pickedId);
-  const setPickedId = useStore((s) => s.setPickedId);
   const markWorn = useStore((s) => s.markWorn);
   const snapshotAdopt = useStore((s) => s.snapshotAdopt);
   const undoAdopt = useStore((s) => s.undoAdopt);
@@ -41,10 +38,9 @@ export default function TodayPage() {
   const recordSwap = useStore((s) => s.recordSwap);
   const recordDustyAdopt = useStore((s) => s.recordDustyAdopt);
   const hydrated = useStore((s) => s.hydrated);
-  const { catalog, catalogError, retryCatalog, nowMinute } = useApp();
+  const { catalog, catalogError, retryCatalog } = useApp();
 
-  const selectedId = pickedId;
-  const setSelectedId = setPickedId;
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   // 一串快照，不是一张：「想比三瓶用法」正是这条撤销存在的理由，
   // 而连续采纳时只留最后一张，撤销就只回滚最后那一瓶——前两瓶的穿戴计数、
@@ -82,18 +78,18 @@ export default function TodayPage() {
     [rec, isSelected, activePick]
   );
 
-  const todayKey = dateKey(nowMinute);
-  const wornToday = !!(
-    activePick && wearLog.some((e) => e.d === todayKey && e.perfumeId === activePick.perfume.id)
-  );
-
   const primaryId = rec?.primary?.perfume.id ?? null;
-  // 采纳一瓶（认可主推 / 换香 / 翻出吃灰瓶）→ 记穿戴 + 香历落账 + 打点证伪指标；
+  // 采纳一瓶（换香 / 翻出吃灰瓶）→ 记穿戴 + 香历落账 + 打点证伪指标；
   // 把主推换掉同时记一笔"隐式差评"（分数说它行、你说它不行——7 天内两次就让它让位）
+  //
+  // 「选定即采纳」是既定设计（解耦"记录用香"与"留反馈"，修正吃灰误判），不改。
+  // 但两个入口的文案都是浏览语义（「也可以考虑」「从你的香柜里选」），这三笔写入
+  // 此前完全无声、也不可撤销——想比三瓶用法，三瓶就全被记成今天穿过，
+  // 轮换的新鲜度与吃灰的 21 天计时一起重置。所以给一条和香柜移除同款的 8 秒后悔路。
   const adopt = useCallback(
-    (id: number, kind: "primary" | "swap" | "dusty") => {
+    (id: number, kind: "swap" | "dusty") => {
       const snap = ctx ? snapshotAdopt(id, dateKey(Date.now())) : null;
-      if (kind !== "primary") setSelectedId(id);
+      setSelectedId(id);
       markWorn(id);
       const p = lib.find((x) => x.id === id);
       if (p && ctx) logWear(wearEntryFrom(p, ctx));
@@ -112,17 +108,14 @@ export default function TodayPage() {
         undoTimer.current = setTimeout(() => setUndoAdoptItem(null), 8000);
       }
     },
-    [ctx, lib, logWear, markWorn, primaryId, recordDustyAdopt, recordSwap, selectedId, setSelectedId, snapshotAdopt]
+    [ctx, lib, logWear, markWorn, primaryId, recordDustyAdopt, recordSwap, selectedId, snapshotAdopt]
   );
 
-  const activeId = activePick?.perfume.id ?? null;
-  const handleAdoptPrimary = useCallback(() => {
-    if (activeId != null) adopt(activeId, "primary");
-  }, [activeId, adopt]);
   const handleOpenSheet = useCallback(() => setSheetOpen(true), []);
   const handleCloseSheet = useCallback(() => setSheetOpen(false), []);
-  const handleReset = useCallback(() => setSelectedId(null), [setSelectedId]);
+  const handleReset = useCallback(() => setSelectedId(null), []);
   const handlePickAlt = useCallback((id: number) => adopt(id, "swap"), [adopt]);
+  const handlePickDusty = useCallback((id: number) => adopt(id, "dusty"), [adopt]);
 
   // 换瓶弹层与「也可以考虑」必须给同一瓶报同一个社交距离档。
   // rec.ranked 已经为柜里每一瓶算过 ScoredPick，直接复用，不再多算一遍、也不会算出第二个答案。
@@ -132,23 +125,7 @@ export default function TodayPage() {
   );
 
   const explain = useExplain(activePick, ctx);
-  const nudges = useNudges(ctx, rec, lib);
-  // 首屏层级治理：两张钩子同时出现时，预警（翻车风险）优先留在主推上方，
-  // 吃灰提醒下移至主推卡之后，避免移动端「今日之选」整体被顶出首屏折叠线。
-  const weatherNudge = nudges.find((n) => n.kind === "weather") ?? null;
-  const dustyNudge = nudges.find((n) => n.kind === "dusty") ?? null;
-  const topNudge = weatherNudge ?? dustyNudge;
-  const belowNudge = weatherNudge ? dustyNudge : null;
-  const topNudgeKind = topNudge?.kind;
-  const belowNudgeKind = belowNudge?.kind;
-  const handlePickTopNudge = useCallback(
-    (id: number) => adopt(id, topNudgeKind === "dusty" ? "dusty" : "swap"),
-    [adopt, topNudgeKind]
-  );
-  const handlePickBelowNudge = useCallback(
-    (id: number) => adopt(id, belowNudgeKind === "dusty" ? "dusty" : "swap"),
-    [adopt, belowNudgeKind]
-  );
+  const nudges = useNudges(ctx, rec);
 
   return (
     <div className="flex flex-col gap-5">
@@ -158,15 +135,28 @@ export default function TodayPage() {
       <h1 className="sr-only">今日 · 从你的香柜里挑一瓶</h1>
       <ContextBar ctx={ctx} />
 
-      {hydrated && lib.length > 0 && ctx && topNudge && (
-        <NudgeCard nudge={topNudge} onPick={handlePickTopNudge} />
+      {hydrated && lib.length > 0 && ctx && nudges.length > 0 && (
+        <div className="flex flex-col gap-3">
+          {nudges.map((n, i) => (
+            <NudgeCard
+              key={i}
+              nudge={n}
+              onPick={n.kind === "dusty" ? handlePickDusty : handlePickAlt}
+            />
+          ))}
+        </div>
       )}
 
       {!hydrated ? (
         <div className="h-56 animate-pulse bg-sunken/50" />
       ) : shouldShowCatalogError(catalogError, lib.length, userPerfumes.length) ? (
+        // 判据是「**有几瓶因此拿不出来**」，不是「柜里有没有瓶」。
+        // 扩展集与手动记录的香整条存在本机，目录挂了它们照样在——按旧判据，
+        // 一个全部由国货/手动记录组成的香柜会被整块拦在一张"没加载出来"的卡后面，
+        // 而它其实一瓶都不缺。
         <CatalogError count={userPerfumes.length - lib.length} onRetry={retryCatalog} />
       ) : catalog === null && !catalogError ? (
+        // 目录还在加载：继续骨架屏——满柜用户在这个窗口期不该看到"空柜"（那句话对他们是假的）
         <div className="h-56 animate-pulse bg-sunken/50" />
       ) : lib.length === 0 ? (
         <EmptyShelf />
@@ -185,17 +175,14 @@ export default function TodayPage() {
             pick={activePick}
             ctx={ctx}
             isSelected={isSelected}
-            wornToday={wornToday}
             libCount={lib.length}
             explainText={explain.text}
             explainLoading={explain.loading}
             explainSource={explain.source}
-            onAdoptPrimary={handleAdoptPrimary}
             onChangeBottle={handleOpenSheet}
             onReset={handleReset}
             allAvoid={rec?.allAvoid ?? false}
           />
-          {belowNudge && <NudgeCard nudge={belowNudge} onPick={handlePickBelowNudge} />}
           {/* 无香场合建议的是"今天不用"——既不该给备选（换哪瓶都一样不该用），
               也不该问「今天，刚好吗」（今天根本没喷，这个问题不成立） */}
           {activePick.usage.sprays[1] > 0 && (

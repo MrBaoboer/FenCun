@@ -15,7 +15,6 @@ path = [
   ".claude/**",
   "data/**",
   "public/*.png",
-  "public/sw.js",
   "*.md",
   "*.ts",
   "*.mjs",

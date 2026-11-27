@@ -15,7 +15,7 @@ import type { Context } from "@/lib/types";
 const subscribeNoop = () => () => {};
 
 // 这一页是静态预渲染的：服务端用 useSyncExternalStore 返回 false（首帧留空，永不烘进过期构建日期），
-// 客户端水合后按 AppProvider 分钟节拍直接派生日期文本，既零水合冲突、又避免 effect 内同步 setState。
+// 客户端水合后按 AppProvider 时钟节拍直接派生日期文本，既零水合冲突、又避免 effect 内同步 setState。
 function useDateLabel(tick: number): string {
   const isClient = useSyncExternalStore(subscribeNoop, () => true, () => false);
   if (!isClient) return "";

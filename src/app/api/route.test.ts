@@ -509,66 +509,6 @@ test("数字白名单：连续中文数字不得误折算放行，温度正负�
   assert.ok(findTempSignMismatch("今天北京 -5℃。", 5).length > 0, "凭空加负号必须拦截");
 });
 
-test("和风天气：Ed25519 JWT 签发验签与 v1 湿度换算（0..1 → 0..100）", async () => {
-  const { generateKeyPairSync, verify } = await import("node:crypto");
-  const {
-    signQWeatherJwt,
-    resolveApiVersion,
-    weatherRequestSpec,
-    parseWeatherResponse,
-    normalizePem,
-  } = await import("@/lib/qweather");
-
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-  const escaped = pem.replace(/\n/g, "\\n");
-  assert.equal(normalizePem(escaped), pem.trim());
-
-  const { token, expSec } = signQWeatherJwt({
-    projectId: "PRJ123",
-    credentialId: "KID456",
-    privateKey: escaped,
-    nowSec: 1_800_000_000,
-    ttlSec: 900,
-  });
-  assert.equal(expSec, 1_800_000_900);
-  const [h, p, s] = token.split(".");
-  assert.deepEqual(JSON.parse(Buffer.from(h, "base64url").toString("utf8")), { alg: "EdDSA", kid: "KID456" });
-  const payload = JSON.parse(Buffer.from(p, "base64url").toString("utf8"));
-  assert.equal(payload.sub, "PRJ123");
-  assert.equal(payload.iat, 1_799_999_970);
-  assert.equal(payload.exp, 1_800_000_900);
-  assert.equal(verify(null, Buffer.from(`${h}.${p}`), publicKey, Buffer.from(s, "base64url")), true);
-
-  // 版本选择与路径规范（v1 纬度在前、最多两位小数）
-  assert.equal(resolveApiVersion({ projectId: "P", credentialId: "K", privateKeyPem: pem }), "v1");
-  assert.equal(resolveApiVersion({ apiKey: "k" }), "v7");
-  assert.equal(resolveApiVersion({ apiKey: "k", apiVersion: "v1" }), "v1");
-  assert.deepEqual(weatherRequestSpec("v1", 116.4074, 39.9042), {
-    path: "/weather/v1/current/39.90/116.41",
-    params: { lang: "zh" },
-  });
-
-  // v1 湿度是 0..1 比例，必须换算为 0..100，否则闷热/回潮规则静默失效
-  assert.deepEqual(
-    parseWeatherResponse(
-      { temperature: { value: 31.4 }, humidity: 0.72, wind: { speed: { value: 12 } }, condition: { text: "多云" } },
-      "v1"
-    ),
-    { tempC: 31.4, humidity: 72, windSpeed: 12, text: "多云" }
-  );
-  assert.equal(parseWeatherResponse({ temperature: { value: 20 }, humidity: 1 }, "v1")?.humidity, 100);
-  assert.equal(parseWeatherResponse({ temperature: { value: 20 }, humidity: 0 }, "v1")?.humidity, 0);
-  // v7 兼容不变
-  assert.deepEqual(
-    parseWeatherResponse(
-      { code: "200", now: { temp: "22", humidity: "55", windSpeed: "8", text: "晴" } },
-      "v7"
-    ),
-    { tempC: 22, humidity: 55, windSpeed: 8, text: "晴" }
-  );
-});
-
 test("API 安全加固：GET 跨站拒收 + 无 Content-Length 的 chunked 超大包照样 413", async () => {
   const { fromOwnOriginGet, readBoundedJson } = await import("@/lib/ratelimit");
   const getReq = (h: Record<string, string>) => new Request("https://x/api/context", { headers: new Headers(h) });
@@ -606,20 +546,4 @@ test("启发式词库扩展：常见职场/餐桌/运动与庄重场合可识别
   assert.equal(heuristic("下班去 gym").occasion, "sport");
   assert.equal(heuristic("明天参加告别仪式").occasion, "formal");
   assert.equal(heuristic("陪家人去急诊").fragranceFree, true);
-});
-
-test("TtlCache：过期失效 + 命中 LRU 提权 + 有界淘汰", async () => {
-  const { TtlCache } = await import("@/lib/ttl-cache");
-  const c = new TtlCache<string>(1000, 2);
-  c.set("a", "1", 0);
-  c.set("b", "2", 100);
-  // 命中 a 后提权为最新，满容插入 c 应淘汰更冷的 b
-  assert.equal(c.get("a", 200), "1");
-  c.set("c", "3", 300);
-  assert.equal(c.get("a", 400), "1");
-  assert.equal(c.get("b", 400), undefined);
-  assert.equal(c.get("c", 400), "3");
-  // 超过 TTL 后自动失效并清理
-  assert.equal(c.get("a", 1001), undefined);
-  assert.equal(c.size, 1);
 });

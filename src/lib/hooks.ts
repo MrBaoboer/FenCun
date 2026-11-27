@@ -10,7 +10,6 @@ import { seasonFromDateTemp, feelFromWeather, daypartFromHour } from "./season";
 import { recommend, aggregateBias, dayFloor } from "./recommend";
 import { pickNudges, type Nudge } from "./nudges";
 import { DISTANCE_LABEL } from "./format";
-import { TtlCache } from "./ttl-cache";
 import type { Context, Perfume, ScoredPick } from "./types";
 
 // Nudge 的类型与计算都在 lib/nudges.ts。这里转出，免得消费方为一个类型跨两个文件。
@@ -25,7 +24,7 @@ export function useResolvedContext(): Context | null {
   const occasion = useStore((s) => s.occasion);
   const scene = useStore((s) => s.scene);
   return useMemo(() => {
-    // 用 AppProvider 的分钟级节拍作时钟源：长开标签页跨时段/跨午夜时，daypart/季节/问候随之刷新
+    // 用 AppProvider 的时钟节拍作时钟源：长开标签页跨时段/跨午夜时，daypart/季节/问候随之刷新
     const now = new Date(nowMinute);
     // 场景补丁（自然语言优先于 chip）
     const sceneFields = {
@@ -104,9 +103,8 @@ export function useLibraryPerfumes(): Perfume[] {
 }
 
 // 推荐
-export function useRecommendation(ctx: Context | null, precomputedLib?: Perfume[]) {
-  const fallbackLib = useLibraryPerfumes();
-  const lib = precomputedLib ?? fallbackLib;
+export function useRecommendation(ctx: Context | null) {
+  const lib = useLibraryPerfumes();
   const feedbacks = useStore((s) => s.feedbacks);
   const userPerfumes = useStore((s) => s.userPerfumes);
   const swapAways = useStore((s) => s.swapAways);
@@ -130,9 +128,8 @@ export function useRecommendation(ctx: Context | null, precomputedLib?: Perfume[
 
 // 发现型钩子：吃灰提醒(S5) + 天气突变预警(S4)——传播主线。
 // 计算本身在 lib/nudges.ts（纯函数、now 是入参、可单测），这里只做订阅与记忆化。
-export function useNudges(ctx: Context | null, rec: RecResult | null, precomputedLib?: Perfume[]): Nudge[] {
-  const fallbackLib = useLibraryPerfumes();
-  const lib = precomputedLib ?? fallbackLib;
+export function useNudges(ctx: Context | null, rec: RecResult | null): Nudge[] {
+  const lib = useLibraryPerfumes();
   const userPerfumes = useStore((s) => s.userPerfumes);
   const feedbacks = useStore((s) => s.feedbacks);
   const { nowMinute } = useApp();
@@ -143,9 +140,10 @@ export function useNudges(ctx: Context | null, rec: RecResult | null, precompute
   );
 }
 
-// 客户端解释缓存（有界 LRU + 6 小时 TTL，跨组件/重渲染持久且防止长开标签页内存增长）——
-// 仅缓存真正的 deepseek 结果，瞬时降级（限流/超时落到 template）不锁死缓存。
-const explainCache = new TtlCache<{ text: string; source: "deepseek" }>(6 * 60 * 60 * 1000, 200);
+// 客户端解释缓存（模块级，跨组件/重渲染持久）——命中即不发请求。
+// 不给这个 Map 加淘汰策略：一次会话里的键被主推瓶 × 8 个场合 × 少数几个整数温度限死，
+// 是几十条量级，加 LRU 属于反过度设计。
+const explainCache = new Map<string, { text: string; source: "deepseek" | "template" }>();
 
 /** 构造 /api/explain 的稳定缓存键：凡是会进请求体且影响正文措辞的字段都在键里 */
 export function buildExplainKey(pick: ScoredPick, ctx: Context): string {
@@ -210,7 +208,7 @@ export function useExplain(pick: ScoredPick | null, ctx: Context | null) {
     const id = ++reqId.current;
     const ac = new AbortController();
 
-    // 防抖：等 350ms 内无新变化才真正请求（连点场合/换瓶只发最后一次，单次点击更跟手）
+    // 防抖：等 550ms 内无新变化才真正请求（连点场合/换瓶只发最后一次）
     const timer = setTimeout(() => {
       fetch("/api/explain", {
         method: "POST",
@@ -248,7 +246,7 @@ export function useExplain(pick: ScoredPick | null, ctx: Context | null) {
           if (id !== reqId.current) return;
           if (d.text) {
             const src: "deepseek" | "template" = d.source === "deepseek" ? "deepseek" : "template";
-            if (src === "deepseek") explainCache.set(key, { text: d.text, source: "deepseek" });
+            explainCache.set(key, { text: d.text, source: src });
             setRemote({ key, text: d.text, source: src });
           } else {
             setRemote({ key, text: pick.reasons[0] ?? "", source: "template" });
@@ -261,7 +259,7 @@ export function useExplain(pick: ScoredPick | null, ctx: Context | null) {
           }
           setRemote({ key, text: pick.reasons[0] ?? "", source: "template" });
         });
-    }, 350);
+    }, 550);
 
     return () => {
       clearTimeout(timer);

@@ -119,12 +119,8 @@ export function toPerfume(r, maps) {
   const notesTop = dedupe((r.notes.top || []).map(zhNote)).slice(0, 8);
   const notesMid = dedupe((r.notes.middle || []).map(zhNote)).slice(0, 8);
   const notesBase = dedupe((r.notes.base || []).map(zhNote)).slice(0, 8);
-  const tieredSet = new Set([...notesTop, ...notesMid, ...notesBase]);
-  // notesFlat 此前把 top/middle/base 完整抄了第二遍，仅主目录就多占 108KB 原始体积。
-  // 改为只保留「没出现在前中后调里的平铺补充词」，搜索建索引时动态拼合，检索能力零损失。
-  const notesFlatExtra = dedupe([...(r.notes.flat || [])].map(zhNote))
-    .filter((n) => !tieredSet.has(n))
-    .slice(0, 12);
+  const notesFlatRaw = dedupe([...(r.notes.flat || [])].map(zhNote)).slice(0, 12);
+  const allNotes = dedupe([...notesTop, ...notesMid, ...notesBase, ...notesFlatRaw]);
   const nameEntry = nameMap[String(r.id)] || {};
   return {
     id: r.id,
@@ -143,7 +139,7 @@ export function toPerfume(r, maps) {
     daypartPct: daypartPct(r.daypart),
     accords: accords.map((a) => ({ en: a.name, zh: zhAccord(a.name), strength: a.strength })),
     notes: { top: notesTop, middle: notesMid, base: notesBase },
-    ...(notesFlatExtra.length ? { notesFlat: notesFlatExtra } : {}),
+    notesFlat: allNotes,
     styleTags: styleTags(r),
     // ⚠️ popularity 与 priceValue **刻意不进产出**。
     // 两者在运行期一个字都没被读过（搜索排序用的是 people，见 lib/perfumes.ts），

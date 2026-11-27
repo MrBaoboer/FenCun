@@ -18,7 +18,6 @@
     "build:data": "node scripts/build.mjs",
     "build:ext": "node scripts/build-ext.mjs",
     "extract:terms": "node scripts/extract-terms.mjs",
-    "eval:llm": "node --import tsx scripts/eval-llm.mjs",
     "shot": "node scripts/shot.mjs",
     "og": "node scripts/og.mjs"
   },

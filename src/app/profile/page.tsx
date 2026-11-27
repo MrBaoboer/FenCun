@@ -8,16 +8,9 @@ import { useStore, type ImportPreview } from "@/lib/store";
 import { useLibraryPerfumes } from "@/lib/hooks";
 import { useApp } from "@/components/AppProvider";
 import { aggregateBias, STRENGTH_BIAS_THRESHOLD } from "@/lib/recommend";
-import { Eyebrow, AccordBar } from "@/components/ui";
-import { OCCASION_LABEL, nameParts } from "@/lib/format";
+import { Eyebrow } from "@/components/ui";
+import { OCCASION_LABEL } from "@/lib/format";
 import { buildDemoState } from "@/lib/demo";
-
-const TEMP_BAND_ZH: Record<"cold" | "cool" | "mild" | "hot", string> = {
-  cold: "寒凉天",
-  cool: "偏凉天",
-  mild: "温和天",
-  hot: "炎热天",
-};
 
 export default function ProfilePage() {
   const lib = useLibraryPerfumes();
@@ -103,73 +96,32 @@ export default function ProfilePage() {
     reader.readAsText(file);
   }
 
-  const byId = useMemo(() => new Map(lib.map((p) => [p.id, p])), [lib]);
-
-  // 偏好画像：按"每瓶各自的反馈"具象化呈现（与 usage.ts 共用 STRENGTH_BIAS_THRESHOLD），
-  // 把唯一真壁垒（强度偏移 / 成功配置 / 场合避坑）具体落实到每一瓶香名，而非笼统数字。
+  // 偏好画像：按"每瓶各自的反馈"聚合（与打分/用法引擎口径一致——偏移是单香维度的，不是全局默认）
   const learned = useMemo(() => {
     const bias = aggregateBias(feedbacks, nowMinute);
-    const strongNames: string[] = [];
-    const weakNames: string[] = [];
-    const configs: { name: string; occasion: string; band: string; sprays: number }[] = [];
-    const mismatches: { name: string; occasion: string }[] = [];
-    for (const [id, b] of bias) {
-      const p = byId.get(id);
-      if (!p) continue;
-      const nm = nameParts(p).primary;
-      if (b.perceivedStrength >= STRENGTH_BIAS_THRESHOLD) strongNames.push(nm);
-      else if (b.perceivedStrength <= -STRENGTH_BIAS_THRESHOLD) weakNames.push(nm);
-      if (b.successConfigs?.length) {
-        for (const c of b.successConfigs) {
-          configs.push({
-            name: nm,
-            occasion: OCCASION_LABEL[c.occasion] ?? c.occasion,
-            band: TEMP_BAND_ZH[c.tempBand],
-            sprays: c.sprays,
-          });
-        }
-      }
-      if (b.sceneMismatch) {
-        for (const [occ, weight] of Object.entries(b.sceneMismatch)) {
-          if ((weight ?? 0) >= 0.3) {
-            mismatches.push({ name: nm, occasion: OCCASION_LABEL[occ] ?? occ });
-          }
-        }
-      }
+    let strongN = 0;
+    let weakN = 0;
+    for (const b of bias.values()) {
+      if (b.perceivedStrength >= STRENGTH_BIAS_THRESHOLD) strongN++;
+      else if (b.perceivedStrength <= -STRENGTH_BIAS_THRESHOLD) weakN++;
     }
     const lines: string[] = [];
-    if (strongNames.length > 0) {
-      lines.push(`「${strongNames.join("」「")}」你反馈过偏冲，再推荐时会少喷一点。`);
-    }
-    if (weakNames.length > 0) {
-      lines.push(`「${weakNames.join("」「")}」你反馈过偏淡，宽松场合会略多喷一点。`);
-    }
-    for (const m of mismatches.slice(0, 3)) {
-      lines.push(`「${m.name}」在${m.occasion}场合不搭，这类场合会往后排。`);
-    }
-    return { lines, configs: configs.slice(-4).reverse() };
-  }, [feedbacks, nowMinute, byId]);
-
-  // 香柜气味构成：汇总柜中所有香水的主香调强度（纯展示资产，零仪表盘感）
-  const shelfProfile = useMemo(() => {
-    if (lib.length === 0) return [];
-    const acc = new Map<string, { zh: string; sum: number }>();
-    for (const p of lib) {
-      for (const a of p.accords.slice(0, 4)) {
-        const prev = acc.get(a.en);
-        if (prev) prev.sum += a.strength;
-        else acc.set(a.en, { zh: a.zh, sum: a.strength });
-      }
-    }
-    const sorted = [...acc.entries()].sort((a, b) => b[1].sum - a[1].sum).slice(0, 5);
-    const max = sorted[0]?.[1].sum || 1;
-    return sorted.map(([en, v]) => ({ en, zh: v.zh, strength: Math.round((v.sum / max) * 100) }));
-  }, [lib]);
+    // 只有一瓶时说「它们」，画像的第一句就在告诉用户这段话不是为他写的
+    const it = (n: number) => (n > 1 ? "它们" : "它");
+    if (strongN > 0)
+      lines.push(`你反馈过 ${strongN} 瓶偏冲，再推荐${it(strongN)}时会少喷一点。`);
+    if (weakN > 0)
+      lines.push(`你反馈过 ${weakN} 瓶偏淡，再推荐${it(weakN)}时会多喷一点。`);
+    if (lines.length === 0)
+      lines.push("多答几次「今天，刚好吗」，这里会记下你对每瓶的分寸。");
+    return lines;
+  }, [feedbacks, nowMinute]);
 
   const recent = useMemo(
     () => [...feedbacks].sort((a, b) => b.at - a.at).slice(0, 8),
     [feedbacks]
   );
+  const byId = useMemo(() => new Map(lib.map((p) => [p.id, p])), [lib]);
 
   const RATING_ZH: Record<string, string> = {
     too_weak: "偏淡",
@@ -205,50 +157,13 @@ export default function ProfilePage() {
       <div className="card px-5 py-4">
         <Eyebrow>氛寸学到的偏好</Eyebrow>
         <div className="mt-3 flex flex-col gap-2">
-          {learned.lines.length === 0 && learned.configs.length === 0 ? (
-            <p className="serif text-[0.95rem] font-medium leading-relaxed text-ink-soft">
-              多答几次「今天，刚好吗」，这里会记下你对每瓶的分寸。
+          {learned.map((l, i) => (
+            <p key={i} className="serif text-[0.95rem] font-medium leading-relaxed text-ink-soft">
+              {l}
             </p>
-          ) : (
-            <>
-              {learned.lines.map((l, i) => (
-                <p key={i} className="serif text-[0.95rem] font-medium leading-relaxed text-ink-soft">
-                  {l}
-                </p>
-              ))}
-              {learned.configs.length > 0 && (
-                <div className="mt-1 border-t border-line pt-3">
-                  <Eyebrow className="eyebrow-mute">记住的「刚好」配置</Eyebrow>
-                  <ul className="mt-2 flex flex-col gap-1.5">
-                    {learned.configs.map((c, i) => (
-                      <li key={i} className="flex items-baseline justify-between gap-2 text-[0.86rem]">
-                        <span className="serif truncate text-ink-soft">
-                          <span className="font-semibold text-ink">{c.name}</span> · {c.occasion} · {c.band}
-                        </span>
-                        <span className="disp shrink-0 text-[0.8rem] font-semibold text-accent">
-                          {c.sprays} 下
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </>
-          )}
+          ))}
         </div>
       </div>
-
-      {/* 香柜气味构成 */}
-      {hydrated && shelfProfile.length > 0 && (
-        <div className="card px-5 py-4">
-          <Eyebrow>香柜气味构成</Eyebrow>
-          <div className="mt-3 flex flex-col gap-2.5">
-            {shelfProfile.map((a) => (
-              <AccordBar key={a.en} zh={a.zh} strength={a.strength} />
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* 用香记录 */}
       {recent.length > 0 && (

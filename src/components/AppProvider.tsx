@@ -242,13 +242,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => mo.disconnect();
   }, []);
 
-  // 注册轻量 PWA 离线缓存（生产环境生效，弱网/电梯离线仍可打开香柜与主目录）
-  useEffect(() => {
-    if (process.env.NODE_ENV !== "production") return;
-    if (!("serviceWorker" in navigator)) return;
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
-  }, []);
-
   // 目录加载：失败自动重试一次；仍失败才置 error（供 UI 显示"重试"，绝不把满柜误判为空柜）
   const loadCatalogSafe = useCallback(() => {
     const attempt = (isRetry: boolean) => {

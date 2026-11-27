@@ -59,29 +59,26 @@ export function SearchAdd() {
       }));
   }, [query, catalog, catalogById]);
 
-  // 扩展集（3.6 万款）120ms 防抖 + startTransition 回填：避免连续击键时在每个字上全量扫描 3.6 万条索引。
+  // 扩展集（3.6 万款）随 deferredQ 即时检索 + startTransition 回填：不做人为延迟（避免扩展品牌闪出"没搜到"）
   useEffect(() => {
     if (!query) return;
     let cancelled = false;
-    const timer = setTimeout(() => {
-      loadExtSearch().then((ext) => {
-        if (!ext || cancelled) return;
-        const extCands: RankCandidate<MergedItem>[] = (
-          ext.search(query).slice(0, 50) as unknown as ExtIndexEntry[]
-        ).map((e) => ({
-          item: { source: "ext" as const, e },
-          nameHay: e.n,
-          fullHay: `${e.n} ${e.b} ${e.z ?? ""}`,
-          people: e.p,
-        }));
-        startTransition(() => {
-          setExtMatch({ query, cands: extCands });
-        });
+    loadExtSearch().then((ext) => {
+      if (!ext || cancelled) return;
+      const extCands: RankCandidate<MergedItem>[] = (
+        ext.search(query).slice(0, 50) as unknown as ExtIndexEntry[]
+      ).map((e) => ({
+        item: { source: "ext" as const, e },
+        nameHay: e.n,
+        fullHay: `${e.n} ${e.b} ${e.z ?? ""}`,
+        people: e.p,
+      }));
+      startTransition(() => {
+        setExtMatch({ query, cands: extCands });
       });
-    }, 120);
+    });
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
   }, [query]);
 
