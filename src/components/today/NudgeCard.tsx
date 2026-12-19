@@ -70,7 +70,7 @@ export const NudgeCard = memo(function NudgeCard({ nudge, onPick }: { nudge: Nud
           {/* 眉标由 avoid 的**成因**决定，不再写死「天气突变」。
               写死的代价实测过：20℃ 多云、天气乘子恰为 1.000 的一天照样弹「天气突变」，
               正文却在说会议室或反季——看一眼窗外和情境栏就能证伪，这最伤信任。 */}
-          <Eyebrow className="!text-warn">
+          <Eyebrow className="text-warn!">
             {CAUSE_LABEL[nudge.cause]} · {nudge.basis === "habit" ? "你常喷的这瓶要留意" : "这瓶要留意"}
           </Eyebrow>
           <p className="serif mt-1.5 text-[0.9rem] leading-relaxed text-ink-soft">

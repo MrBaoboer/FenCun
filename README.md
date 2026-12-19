@@ -129,7 +129,7 @@ rank  =  score × 轮换新鲜度 F(d) × 换瓶隐式差评                ← 
 
 | 层 | 选型 | 说明 |
 |---|---|---|
-| 框架 | **Next.js 16.4**（App Router）+ **React 19.3** + **TypeScript 6** | 一仓库承载前端与轻后端 |
+| 框架 | **Next.js 16.5**（App Router）+ **React 19.3** + **TypeScript 6** | 一仓库承载前端与轻后端 |
 | 后端 | **Route Handlers** | 代理和风 / DeepSeek，保护 key + 缓存 + 限流 + 降级 |
 | 样式 | **Tailwind v4**（CSS-first `@theme` token，无 UI 库） | 昼夜双主题、自持字体 |
 | 决策 | **确定性规则引擎**（纯 TS） | 前端本地打分，可解释可单测 |

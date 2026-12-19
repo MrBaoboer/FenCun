@@ -33,7 +33,7 @@ function CityForm({ onDone }: { onDone: () => void }) {
   const [cityInput, setCityInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  async function submit(e: React.FormEvent) {
+  async function submit(e: React.SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!cityInput.trim()) return;
     setBusy(true);

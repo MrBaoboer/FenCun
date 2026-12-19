@@ -388,5 +388,5 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [catalog, catalogById, catalogError, retryCatalog, weather, locState, resolveByCoords, resolveByCity, nowMinute]
   );
 
-  return <Ctx.Provider value={ctxValue}>{children}</Ctx.Provider>;
+  return <Ctx value={ctxValue}>{children}</Ctx>;
 }

@@ -149,7 +149,7 @@ export const RecommendationCard = memo(function RecommendationCard({
           那和「今天不建议用它」下面挂着「喷 2 下」是同一种自相矛盾。只留一句话。 */}
       {noFragrance ? (
         <div className="mt-6 border-t-2 border-t-ink pt-4">
-          <Eyebrow className="!text-warn">今天的分寸 · 不用香</Eyebrow>
+          <Eyebrow className="text-warn!">今天的分寸 · 不用香</Eyebrow>
           <p className="serif mt-2 text-[0.95rem] leading-relaxed text-ink-soft">{pick.usage.note}</p>
           <p className="serif mt-2 text-[0.85rem] leading-relaxed text-ink-faint">
             {pick.usage.durationHint}
@@ -193,7 +193,7 @@ export const RecommendationCard = memo(function RecommendationCard({
 
           {pick.risks.length > 0 && (
             <div className="border-l-2 pl-4" style={{ borderColor: "var(--color-warn)" }}>
-              <Eyebrow className="!text-warn">分寸提醒</Eyebrow>
+              <Eyebrow className="text-warn!">分寸提醒</Eyebrow>
               <ul className="mt-1.5 flex flex-col gap-1">
                 {pick.risks.map((r, i) => (
                   <li key={i} className="serif text-[0.85rem] leading-relaxed text-ink-soft">

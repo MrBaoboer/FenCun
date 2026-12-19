@@ -3,7 +3,7 @@
 // Additional terms under AGPL-3.0 §7 — see LICENSE.
 
 "use client";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useStore } from "@/lib/store";
 import { useApp } from "@/components/AppProvider";
 import { dayFloor } from "@/lib/recommend";
@@ -32,10 +32,10 @@ function envEatsLongevity(ctx: Context): boolean {
 // 把它换算成"多喷一点"，就是在一个已经失真的信号上加杠杆——用户闻不到 → 多喷 →
 // 适应更深 → 还是闻不到 → 再多喷，而周围人闻到的浓度一路上升。
 // 这也是氛寸最值得说出口的一条洞察："你闻不到，不代表别人闻不到。"
-function recentlyRepeated(wearLog: { d: string; perfumeId: number }[], perfumeId: number): boolean {
+function recentlyRepeated(wearLog: { d: string; perfumeId: number }[], perfumeId: number, now: number): boolean {
   const day = 24 * 3600 * 1000;
   const keys = [0, 1, 2].map((i) => {
-    const t = new Date(Date.now() - i * day);
+    const t = new Date(now - i * day);
     return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
   });
   return wearLog.filter((e) => e.perfumeId === perfumeId && keys.includes(e.d)).length >= 2;
@@ -63,39 +63,43 @@ export function FeedbackBar({
   const wearLog = useStore((s) => s.wearLog);
   const [done, setDone] = useState<string | null>(null);
 
-  function submit(o: (typeof OPTIONS)[number]) {
-    // 归因顺序：先看嗅觉适应（证据更硬，且是"闻不到 ≠ 没味道"这条洞察的落点），
-    // 再看天气吃留香。两者都指向同一个结论：这笔不该记成"该多喷"。
-    const adaptAttributed = o.key === "too_weak" && recentlyRepeated(wearLog, perfumeId);
-    const envAttributed = o.key === "too_weak" && !adaptAttributed && envEatsLongevity(ctx);
-    const tags: string[] = [];
-    if (adaptAttributed) tags.push("adaptation_attributed");
-    if (envAttributed) tags.push("env_attributed");
-    addFeedback({
-      perfumeId,
-      at: Date.now(),
-      context: {
-        season: ctx.season,
-        daypart: ctx.daypart,
-        tempC: ctx.tempC,
-        occasion: ctx.occasion,
-        feel: ctx.feel,
-        humidity: ctx.humidity,
-      },
-      rating: o.key,
-      sprays,
-      tags: tags.length ? tags : undefined,
-    });
-    markWorn(perfumeId);
-    logWear(wearEntryFrom(perfume, ctx)); // 反馈即穿过——今天这瓶落进香历
-    setDone(
-      adaptAttributed
-        ? "这几天你一直在用它——你闻不到，旁边的人未必。明天换一瓶，隔两天再回来闻它。"
-        : envAttributed
-        ? "记下了。今天这天气本来就吃留香。"
-        : o.done
-    );
-  }
+  const submit = useCallback(
+    (o: (typeof OPTIONS)[number]) => {
+      const now = Date.now();
+      // 归因顺序：先看嗅觉适应（证据更硬，且是"闻不到 ≠ 没味道"这条洞察的落点），
+      // 再看天气吃留香。两者都指向同一个结论：这笔不该记成"该多喷"。
+      const adaptAttributed = o.key === "too_weak" && recentlyRepeated(wearLog, perfumeId, now);
+      const envAttributed = o.key === "too_weak" && !adaptAttributed && envEatsLongevity(ctx);
+      const tags: string[] = [];
+      if (adaptAttributed) tags.push("adaptation_attributed");
+      if (envAttributed) tags.push("env_attributed");
+      addFeedback({
+        perfumeId,
+        at: now,
+        context: {
+          season: ctx.season,
+          daypart: ctx.daypart,
+          tempC: ctx.tempC,
+          occasion: ctx.occasion,
+          feel: ctx.feel,
+          humidity: ctx.humidity,
+        },
+        rating: o.key,
+        sprays,
+        tags: tags.length ? tags : undefined,
+      });
+      markWorn(perfumeId);
+      logWear(wearEntryFrom(perfume, ctx)); // 反馈即穿过——今天这瓶落进香历
+      setDone(
+        adaptAttributed
+          ? "这几天你一直在用它——你闻不到，旁边的人未必。明天换一瓶，隔两天再回来闻它。"
+          : envAttributed
+          ? "记下了。今天这天气本来就吃留香。"
+          : o.done
+      );
+    },
+    [addFeedback, ctx, logWear, markWorn, perfume, perfumeId, sprays, wearLog]
+  );
 
   if (fedToday && !done) {
     return (

@@ -24,7 +24,7 @@ export const ShelfCard = memo(function ShelfCard({
     // 香名是真按钮，借 ::after 铺满整卡做点击区；删除钮以 z-10 浮在其上，两者互不嵌套
     <div className="card relative flex flex-col p-4 transition-shadow hover:border-line-strong">
       {dusty && (
-        <span className="eyebrow absolute right-3 top-3.5 !text-[0.68rem] !text-warn">很久没用</span>
+        <span className="eyebrow absolute right-3 top-3.5 text-[0.68rem]! text-warn!">很久没用</span>
       )}
       <button
         type="button"
