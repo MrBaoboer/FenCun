@@ -22,12 +22,12 @@
     "og": "node scripts/og.mjs"
   },
   "dependencies": {
-    "minisearch": "^7.2.0",
+    "minisearch": "^7.3.0",
     "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "zod": "^4.6.7",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
